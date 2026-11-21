@@ -5,11 +5,12 @@ from typing import Any
 from lunia.core.events.bus import EventBus
 from lunia.core.events.models import EventEnvelope
 from lunia.core.logging import get_logger
+from lunia.core.providers import AdapterProviders
 
 from .api import NapCatAPI
 from .client import NapCatClient
 from .parser import parse_chat
-from .provider import NapCatMessageProvider
+from .provider import NapCatMessageProvider, NapCatUserProvider
 
 logger = get_logger(__name__)
 
@@ -26,15 +27,16 @@ class NapCatAdapter:
     ) -> None:
         self.adapter_id = adapter_id
         self._bus = bus
-        self.client = NapCatClient(
+        self._client = NapCatClient(
             url,
             token,
             on_event=self.on_event,
         )
-        self.api = NapCatAPI(
-            client=self.client,
+        self._api = NapCatAPI(self._client)
+        self.providers = AdapterProviders(
+            message=NapCatMessageProvider(self._api),
+            user=NapCatUserProvider(self._api),
         )
-        self.message_provider = NapCatMessageProvider(self.api)
         self._task: asyncio.Task[None] | None = None
 
     def on_event(self, data: dict[str, Any]) -> None:
@@ -79,7 +81,7 @@ class NapCatAdapter:
             raise RuntimeError("NapCatAdapter 已启动")
 
         self._task = asyncio.create_task(
-            self.client.run(),
+            self._client.run(),
             name=f"napcat-{self.adapter_id}",
         )
 

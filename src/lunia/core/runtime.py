@@ -1,27 +1,27 @@
 import asyncio
 import os
+from functools import partial
 
 from lunia.adapters.napcat.adapter import NapCatAdapter
-from lunia.adapters.napcat.provider import NapCatUserProvider
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.dispatcher import EventDispatcher
-from lunia.core.events.models import EventEnvelope
-from lunia.core.logging import get_logger, setup_logging
+from lunia.core.logging import setup_logging
+from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
-from lunia.formatters.ui import format_chat_event
+from lunia.demo.chat_events import log_chat_event, reply_to_poke
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 
-logger = get_logger("lunia.core.runtime")
-
 
 class Runtime:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, napcat_token: str, deepseek_api_key: str, test_qq: str
+    ) -> None:
         # 创建事件分发
         self.dispatcher = EventDispatcher()
         self.bus = EventBus(self.dispatcher)
@@ -31,39 +31,30 @@ class Runtime:
             adapter_id="main",
             bus=self.bus,
             url="ws://127.0.0.1:3799",
-            token=os.environ["NAPCAT_TOKEN"],
+            token=napcat_token,
         )
 
         # 创建缓存
         self.user_cache = UserNameCache()
         self.conver_cache = ConversationCache()
 
-        # 创建 Provider
-        self.user_provider = NapCatUserProvider(self.adapter.api)
-
         # 创建 Resolver
-        self.user_resolver = UserNameResolver(
-            self.user_cache,
-            self.user_provider,
-        )
+        self.user_resolver = UserNameResolver(self.user_cache)
         self.conver_resolver = ConversationResolver(
             self.conver_cache,
         )
 
-        # 注册 ActionRouter
-        self.action_router = ActionRouter()
-
-        self.action_router.register(
-            adapter_id=self.adapter.adapter_id,
-            provider=self.adapter.message_provider,
-        )
+        # 实例能力由行动路由和聊天日志共用。
+        providers_by_adapter: dict[str, AdapterProviders] = {}
+        self.action_router = ActionRouter(providers_by_adapter)
+        self.register_adapter(self.adapter)
 
         # 注册 LLMManager
         self.llm = LLMManager(
             providers={
                 "deepseek": ProviderConfig(
                     base_url="https://api.deepseek.com",
-                    api_key=os.environ["DEEPSEEK_API_KEY"],
+                    api_key=deepseek_api_key,
                 ),
             },
             models={
@@ -75,9 +66,22 @@ class Runtime:
         )
 
         # 创建事件消费者
-        self.chat_consumer = AsyncConsumer(self.on_chat_ui)
-        self.poke_consumer = AsyncConsumer(self.on_poke)
-        self.chat_demo = ChatDemo(llm=self.llm, actions=self.action_router)
+        self.chat_consumer = AsyncConsumer(
+            partial(
+                log_chat_event,
+                providers_by_adapter=providers_by_adapter,
+                user_resolver=self.user_resolver,
+                conversation_resolver=self.conver_resolver,
+            )
+        )
+        self.poke_consumer = AsyncConsumer(
+            partial(reply_to_poke, actions=self.action_router)
+        )
+        self.chat_demo = ChatDemo(
+            llm=self.llm,
+            actions=self.action_router,
+            test_qq=test_qq,
+        )
         self.message_consumer = AsyncConsumer(self.chat_demo.handle)
 
         # 订阅事件
@@ -88,36 +92,9 @@ class Runtime:
 
         self.dispatcher.subscribe("chat.message", self.message_consumer.receive)
 
-    async def on_chat_ui(self, envelope: EventEnvelope) -> None:
-        event = envelope.event
-        await self.user_resolver.fetch_missing(event)
-
-        resolved = self.user_resolver.resolve(event)
-        resolved = self.conver_resolver.resolve(resolved)
-
-        logger.info(format_chat_event(resolved))
-
-    async def on_poke(self, envelope: EventEnvelope) -> None:
-        event = envelope.event
-        if event["kind"] != "chat.poke":
-            return
-
-        if event["payload"]["target_id"] != event["account_id"]:
-            return
-
-        user_id = event["actor_id"]
-
-        if user_id is None or user_id == event["account_id"]:
-            return
-
-        if event["conversation_type"] == "group":
-            await self.adapter.api.message.send_poke(
-                group_id=event["conversation_id"],
-                user_id=user_id,
-            )
-
-        elif event["conversation_type"] == "private":
-            await self.adapter.api.message.send_poke(user_id=user_id)
+    def register_adapter(self, adapter: NapCatAdapter) -> None:
+        """注册实例提供的能力。"""
+        self.action_router.register(adapter.adapter_id, adapter.providers)
 
     async def run(self) -> None:
         try:
@@ -140,7 +117,11 @@ class Runtime:
 
 async def main() -> None:
     setup_logging()
-    runtime = Runtime()
+    runtime = Runtime(
+        napcat_token=os.environ["NAPCAT_TOKEN"],
+        deepseek_api_key=os.environ["DEEPSEEK_API_KEY"],
+        test_qq=os.environ["TEST_QQ"],
+    )
     await runtime.run()
 
 

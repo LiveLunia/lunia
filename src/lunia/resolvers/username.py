@@ -1,7 +1,6 @@
-from typing import Protocol
-
 from lunia.core.cache import UserNameCache
 from lunia.core.events.models import ChatEvent, ConversationType, Platform
+from lunia.core.providers import UserProvider
 
 
 def make_user_name_key(
@@ -22,30 +21,16 @@ def make_user_name_key(
     )
 
 
-class UserInfoProvider(Protocol):
-    """提供用户信息的接口"""
-
-    async def get_user_name(
-        self,
-        conversation_type: ConversationType,
-        conversation_id: str,
-        user_id: str,
-    ) -> tuple[str | None, str | None] | None:
-        """获取指定用户的名称信息"""
-
-
 class UserNameResolver:
     """补全聊天事件中的显示名称"""
 
     def __init__(
         self,
         cache: UserNameCache,
-        provider: UserInfoProvider,
     ) -> None:
         self._cache = cache
-        self._provider = provider
 
-    async def fetch_missing(self, event: ChatEvent) -> None:
+    async def fetch_missing(self, event: ChatEvent, provider: UserProvider) -> None:
         """使用 Provider 查询缺失的用户昵称并更新缓存."""
         user_id = event["actor_id"]
         if user_id is None:
@@ -63,7 +48,7 @@ class UserNameResolver:
         ):
             return
 
-        result = await self._provider.get_user_name(
+        result = await provider.get_user_name(
             conversation_type=event["conversation_type"],
             conversation_id=event["conversation_id"],
             user_id=user_id,

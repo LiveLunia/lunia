@@ -1,5 +1,4 @@
-import os
-
+from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import EventEnvelope
@@ -7,8 +6,6 @@ from lunia.core.logging import get_logger
 from lunia.llm import LLMManager, LLMRequest, Message
 
 logger = get_logger(__name__)
-
-test_qq = str(os.environ["TEST_QQ"])
 
 
 class ChatDemo:
@@ -18,9 +15,11 @@ class ChatDemo:
         self,
         llm: LLMManager,
         actions: ActionRouter,
+        test_qq: str,
     ) -> None:
         self.llm = llm
         self.actions = actions
+        self._test_qq = test_qq
 
     async def handle(self, envelope: EventEnvelope) -> None:
         """处理聊天事件并调用 LLM 回复。"""
@@ -50,7 +49,7 @@ class ChatDemo:
 
         if (
             event["conversation_type"] == "private"
-            and event["conversation_id"] != test_qq
+            and event["conversation_id"] != self._test_qq
         ):
             return
 
@@ -80,10 +79,9 @@ class ChatDemo:
                 content=response.content,
             )
 
-            result = await self.actions.execute(action)
+            await self.actions.execute(action)
 
-            if result.get("status") != "ok" or result.get("retcode") != 0:
-                logger.error("消息发送失败: %s", result)
-
+        except ActionRejectedError as exc:
+            logger.error("消息发送失败: %s", exc)
         except Exception:
             logger.exception("LLM 对话处理失败")

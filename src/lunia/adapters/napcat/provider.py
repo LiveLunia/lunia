@@ -1,10 +1,68 @@
-from typing import Any
+from collections.abc import Mapping
 
-from lunia.adapters.napcat.api import NapCatAPI
+from lunia.core.actions.errors import ActionRejectedError
+from lunia.core.actions.models import SendMessageResult
 from lunia.core.events.models import ConversationType
 from lunia.core.logging import get_logger
 
+from .api import NapCatAPI
+
 logger = get_logger(__name__)
+
+
+class NapCatMessageProvider:
+    """将平台无关的消息与戳一戳操作映射到 NapCat 消息接口。"""
+
+    def __init__(self, api: NapCatAPI) -> None:
+        self._api = api
+
+    async def send_message(
+        self,
+        conversation_type: ConversationType,
+        conversation_id: str,
+        content: str,
+    ) -> SendMessageResult:
+        if conversation_type == "group":
+            response = await self._api.message.send_msg(
+                message_type="group",
+                group_id=conversation_id,
+                message=content,
+            )
+        elif conversation_type == "private":
+            response = await self._api.message.send_msg(
+                message_type="private",
+                user_id=conversation_id,
+                message=content,
+            )
+        else:
+            raise ValueError(f"不支持的会话类型: {conversation_type}")
+
+        _require_success("send_msg", response)
+        data = response.get("data")
+        message_id: object = data.get("message_id") if isinstance(data, dict) else None
+        if isinstance(message_id, str) and message_id:
+            return SendMessageResult(message_id)
+        if type(message_id) is int:
+            return SendMessageResult(str(message_id))
+        return SendMessageResult()
+
+    async def send_poke(
+        self,
+        conversation_type: ConversationType,
+        conversation_id: str,
+        user_id: str,
+    ) -> None:
+        if conversation_type == "group":
+            response = await self._api.message.send_poke(
+                group_id=conversation_id,
+                user_id=user_id,
+            )
+        elif conversation_type == "private":
+            response = await self._api.message.send_poke(user_id=user_id)
+        else:
+            raise ValueError(f"不支持的会话类型: {conversation_type}")
+
+        _require_success("send_poke", response)
 
 
 class NapCatUserProvider:
@@ -63,30 +121,14 @@ class NapCatUserProvider:
             return None
 
 
-class NapCatMessageProvider:
-    """通过 NapCat API 提供消息接口"""
+def _require_success(operation: str, response: Mapping[str, object]) -> None:
+    status = response.get("status")
+    retcode = response.get("retcode")
+    if status == "ok" and retcode == 0:
+        return
 
-    def __init__(self, api: NapCatAPI) -> None:
-        self._api = api
-
-    async def send_message(
-        self,
-        conversation_type: ConversationType,
-        conversation_id: str,
-        content: str,
-    ) -> dict[str, Any]:
-        if conversation_type == "group":
-            return await self._api.message.send_msg(
-                message_type="group",
-                group_id=conversation_id,
-                message=content,
-            )
-
-        if conversation_type == "private":
-            return await self._api.message.send_msg(
-                message_type="private",
-                user_id=conversation_id,
-                message=content,
-            )
-
-        raise ValueError(f"不支持的会话类型: {conversation_type}")
+    reason = response.get("wording") or response.get("message")
+    raise ActionRejectedError(
+        f"NapCat 拒绝 {operation}: status={status!r}, retcode={retcode!r}, "
+        f"reason={reason!r}"
+    )
