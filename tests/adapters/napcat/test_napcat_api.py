@@ -10,7 +10,7 @@ import pytest
 from lunia.adapters.napcat import api as api_module
 from lunia.adapters.napcat.api import NapCatAPI
 from lunia.adapters.napcat.client import NapCatClient
-from tests import manual_napcat_cli
+from tests.manual import napcat_cli
 
 # 独立列出 108 个领域方法，防止遗漏、重复或归类漂移。
 METHODS_BY_DOMAIN = {
@@ -142,7 +142,7 @@ def test_inventory_and_shared_client():
     assert api_module.__all__ == ["NapCatAPI"]
     assert not inspect.getmembers(NapCatAPI, inspect.iscoroutinefunction)
     assert set(vars(api)) == {"client", *METHODS_BY_DOMAIN}
-    assert set(manual_napcat_cli.get_methods(api)) == {
+    assert set(napcat_cli.get_methods(api)) == {
         f"{domain}.{name}"
         for domain, names in METHODS_BY_DOMAIN.items()
         for name in names
@@ -532,9 +532,9 @@ def test_console_executes_qualified_read_only_method(monkeypatch):
     client = create_autospec(NapCatClient, instance=True)
     api = NapCatAPI(client)
     ask = AsyncMock(side_effect=["3", ""])
-    monkeypatch.setattr(manual_napcat_cli, "ask", ask)
+    monkeypatch.setattr(napcat_cli, "ask", ask)
 
-    asyncio.run(manual_napcat_cli.execute(api, "message.get_msg"))
+    asyncio.run(napcat_cli.execute(api, "message.get_msg"))
 
     assert ask.await_count == 2
     client.call_api.assert_awaited_once_with("get_msg", {"message_id": 3}, timeout=10.0)
@@ -555,8 +555,8 @@ def test_console_preserves_confirmation_for_writes(answer, monkeypatch):
         return ""
 
     ask = AsyncMock(side_effect=respond)
-    monkeypatch.setattr(manual_napcat_cli, "ask", ask)
-    asyncio.run(manual_napcat_cli.execute(api, "message.send_group_msg"))
+    monkeypatch.setattr(napcat_cli, "ask", ask)
+    asyncio.run(napcat_cli.execute(api, "message.send_group_msg"))
 
     assert "确认执行" in ask.await_args_list[-1].args[0]
     if answer == "y":

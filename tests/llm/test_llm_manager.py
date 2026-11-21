@@ -1,5 +1,7 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from lunia.llm import (
     LLMManager,
@@ -9,9 +11,15 @@ from lunia.llm import (
     ModelConfig,
     ProviderConfig,
 )
+from lunia.llm.protocols.openai import OpenAICompatibleClient
 
 
-def test_llm_manager_routes_model() -> None:
+def test_llm_manager_routes_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = AsyncMock(spec=OpenAICompatibleClient)
+    client.complete.return_value = LLMResponse(content="你好！", model="deepseek-flash")
+    factory = Mock(return_value=client)
+    monkeypatch.setattr("lunia.llm.manager.OpenAICompatibleClient", factory)
+
     async def scenario() -> None:
         manager = LLMManager(
             providers={
@@ -28,18 +36,7 @@ def test_llm_manager_routes_model() -> None:
             },
         )
 
-        fake = AsyncMock()
-        fake.complete.return_value = LLMResponse(
-            content="你好！",
-            model="deepseek-flash",
-        )
-
-        # 替换网络客户端，不发送真实 HTTP 请求
-        original = manager._clients["deepseek"]
-
         try:
-            manager._clients["deepseek"] = fake
-
             request = LLMRequest(
                 model="chat",
                 messages=[
@@ -51,12 +48,16 @@ def test_llm_manager_routes_model() -> None:
 
             assert result.content == "你好！"
 
-            fake.complete.assert_awaited_once_with(
+            client.complete.assert_awaited_once_with(
                 model="deepseek-flash",
                 messages=request.messages,
             )
         finally:
-            await original.close()
             await manager.close()
 
     asyncio.run(scenario())
+
+    factory.assert_called_once_with(
+        base_url="https://api.deepseek.com", api_key="test-key"
+    )
+    client.close.assert_awaited_once()

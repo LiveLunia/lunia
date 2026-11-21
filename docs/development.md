@@ -24,20 +24,20 @@ uv run python -m lunia.core.runtime
 
 | 配置或入口 | 实际行为 |
 | --- | --- |
-| `NAPCAT_TOKEN` | `Runtime.__init__()` 与手动 NapCat 脚本从进程环境读取；缺失时抛出 `KeyError` |
-| `DEEPSEEK_API_KEY` | `Runtime.__init__()` 创建 `LLMManager` 时从进程环境读取；缺失时抛出 `KeyError` |
-| `TEST_QQ` | `demo/chat.py` 在**模块导入阶段**直接读取（用于私聊白名单过滤）；未设置时导入 `lunia.core.runtime` 或 `lunia.demo.chat` 就会抛出 `KeyError` |
+| `NAPCAT_TOKEN` | Runtime 启动入口和手动 NapCat 脚本在运行时从进程环境读取 |
+| `DEEPSEEK_API_KEY` | Runtime 启动入口从进程环境读取并传给 LLM 配置 |
+| `TEST_QQ` | Runtime 启动入口从进程环境读取并传给 `ChatDemo`，用于私聊白名单过滤 |
 | Runtime 的 WebSocket 地址 | 固定为 `ws://127.0.0.1:3799`，没有读取 `NAPCAT_URL` |
 | Runtime 的 LLM 配置 | 固定注册 `deepseek` Provider（`https://api.deepseek.com`）与 `chat` 模型别名（当前代码写为 `model_id="deepseek-flash"`） |
-| `tests.manual_napcat_cli` 的 `NAPCAT_URL` | 可从进程环境覆盖，缺省为 `ws://127.0.0.1:3799` |
+| `tests.manual.napcat_cli` 的 `NAPCAT_URL` | 可从进程环境覆盖，缺省为 `ws://127.0.0.1:3799` |
 | 其他手动联调脚本的地址 | 固定为 `ws://127.0.0.1:3799`（仅依赖 `NAPCAT_TOKEN`，不依赖 LLM 环境变量） |
 | `.env` / `.env.example` | 程序没有自动加载逻辑；示例文件暂未定义配置项 |
 | VS Code 终端 | 仓库配置启用了 `python.terminal.useEnvFile`，编辑器行为不能替代普通终端的环境设置 |
 
 运行 `lunia.core.runtime` 时：
-- 所有聊天事件经 `on_chat_ui` 补全名称后输出终端与文件日志。
+- 所有聊天事件经 `log_chat_event` 补全名称后输出终端与文件日志。
 - `ChatDemo` 对群聊中包含 `lunia`（不区分大小写）的文本消息，以及私聊中来自 `TEST_QQ` 的文本消息，发起单轮 LLM 补全并经 `ActionRouter` 回复。
-- 被其他用户戳一戳时，由 `on_poke` 直接调用 NapCat API 回戳。
+- 被其他用户戳一戳时，由 `reply_to_poke` 经 `ActionRouter` 将回戳交给来源实例。
 
 按 `Ctrl+C` 停止。当前没有配置文件加载、数据库配置或部署服务配置。
 
@@ -75,30 +75,38 @@ NapCat 长期作为独立 Adapter 保留，允许继续使用这些混合能力�
 
 ```powershell
 uv run pytest
+uv run pytest --collect-only -q
 uv run ruff check .
 uv run ruff format --check .
 ```
 
 Ruff 的目标版本为 Python 3.13，行宽为 88，规则集见项目配置；检查排除了 `ref/`。
 
-当前仓库包含以下离线自动化测试文件（使用内存替身 / Mock，不依赖真实网络）：
+默认 pytest 在 `tests/` 下收集 `test_*.py` 中的 `test_*` 用例，排除 `tests/manual/`。异步用例由同步测试函数通过 `asyncio.run()` 执行。自动化测试用替身处理平台与模型请求，无需联调环境变量。
 
-- `tests/test_event_bus.py`：验证总线 FIFO 投递、满队拒收返回 `False` 与 `dropped_events` 计数、投递任务异常退出检测、幂等停止及关闭超时。
-- `tests/test_action_router.py`：验证 `ActionRouter` 按 `adapter_id` 将 `SendMessage` 路由至目标 `MessageProvider`。
-- `tests/test_llm_manager.py`：验证 `LLMManager` 按模型别名路由至对应客户端，替换底层客户端避免真实 HTTP 请求。
-- `tests/test_napcat_api.py`：验证 108 个 API 方法的分类与共享 Client 路由，以及请求参数、超时、返回值、参数校验和控制台交互。
-- `tests/test_runtime.py`：端到端验证 `NapCatAdapter`、`EventBus`、`ActionRouter` 与 `Runtime` 消费者流程。**注意**：当前该测试仍对应旧版固定关键词回复（`"检测到关键词"`），且受 `demo/chat.py` 导入期读取 `TEST_QQ` 及 `Runtime` 新增 `DEEPSEEK_API_KEY` 影响，尚未同步更新至 `ChatDemo` / `LLMManager` 版本。
+| 目录 | 覆盖范围 |
+| --- | --- |
+| `tests/adapters/napcat/` | 108 个分类 API 的路由、参数和返回值，控制台交互，NapCat Parser、Provider 与平台异常转换 |
+| `tests/core/actions/` | 按实例路由、Executor 能力匹配与异常传递 |
+| `tests/core/events/` | Envelope 投递、FIFO、容量限制、分发隔离与关闭行为 |
+| `tests/llm/` | LLM 客户端配置、模型别名路由与关闭 |
+| `tests/resolvers/` | 用户名和会话名称补全，以及事件副本 |
+| `tests/integration/` | 从 QQ 原始上报到模型回复，再经来源实例发回群聊或私聊的完整离线路径 |
+| `tests/manual/` | 显式运行的真实 NapCat 联调脚本 |
+
+例如，`uv run pytest tests/adapters/napcat` 只运行 NapCat 相关的离线测试。
 
 ### 手动联调入口
 
-这些脚本依赖真实 NapCat，使用前应设置 `NAPCAT_TOKEN`；无需将账号或 Token 写入源码。
+手动 NapCat 脚本连接真实服务，运行前在当前终端设置 `NAPCAT_TOKEN`。QQ + DeepSeek 对话联调还需要 `DEEPSEEK_API_KEY` 和 `TEST_QQ`，由 Runtime 启动入口发起真实模型请求。
 
 | 命令 | 用途与范围 |
 | --- | --- |
-| `uv run python -m tests.manual_napcat` | 连接后调用 `get_login_info`，输出 API 响应与各等级日志 |
-| `uv run python -m tests.manual_napcat_events` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收并发布 `EventEnvelope`，在调试日志查看解析结果 |
-| `uv run python -m tests.manual_chat_ui` | 通过 `NapCatAdapter`、`EventBus` 和同步订阅回调显示原始聊天事件文本 |
-| `uv run python -m tests.manual_napcat_cli` | 交互式调用 `NapCatAPI` 的公开异步方法，输入 `list`、`help` 或 `exit` 操作 |
+| `uv run python -m tests.manual.napcat_connection` | 连接后调用 `get_login_info`，输出 API 响应与各等级日志 |
+| `uv run python -m tests.manual.napcat_events` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收并发布 `EventEnvelope`，在调试日志查看解析结果 |
+| `uv run python -m tests.manual.chat_ui` | 通过 `NapCatAdapter`、`EventBus` 和同步订阅回调显示原始聊天事件文本 |
+| `uv run python -m tests.manual.napcat_cli` | 交互式调用 `NapCatAPI` 的公开异步方法，输入 `list`、`help` 或 `exit` 操作 |
+| `uv run python -m lunia.core.runtime` | 联调 QQ → DeepSeek → QQ 的真实对话链路 |
 
 API 控制台使用 `分类.方法名`，例如 `message.get_msg`、`group.get_group_info`、`user.get_stranger_info`；`list` 列出可调用的方法。
 

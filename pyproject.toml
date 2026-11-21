@@ -26,7 +26,9 @@ default = true
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]
-norecursedirs = [".*", "build", "dist", "docs", "ref"]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+norecursedirs = [".*", "build", "dist", "docs", "manual", "ref"]
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]

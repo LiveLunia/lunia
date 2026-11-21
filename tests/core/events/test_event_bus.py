@@ -110,7 +110,9 @@ def test_bus_stop_is_idempotent() -> None:
         bus.publish(_message_envelope())
         await bus.stop()
         await bus.stop()
-        assert bus._task is None
+        await bus.start()
+        assert bus.publish(_message_envelope(2)) is True
+        await bus.stop()
 
     asyncio.run(scenario())
 
@@ -126,8 +128,8 @@ def test_bus_stop_after_worker_failure() -> None:
         with pytest.raises(RuntimeError, match="投递任务异常退出"):
             await asyncio.wait_for(bus.stop(), timeout=1)
 
-        assert bus._task is None
         assert bus.queue.qsize() == 1
+        await asyncio.wait_for(bus.stop(), timeout=1)
 
     asyncio.run(scenario())
 
@@ -143,7 +145,7 @@ def test_bus_stop_timeout() -> None:
         with pytest.raises(TimeoutError, match="关闭超时"):
             await bus.stop(timeout=0.05)
 
-        assert bus._task is None
+        await asyncio.wait_for(bus.stop(timeout=0.05), timeout=1)
 
     asyncio.run(scenario())
 
