@@ -1,27 +1,28 @@
 from collections.abc import Callable
-from typing import Any
 
 from lunia.core.logging import get_logger
 
+from .models import EventEnvelope, EventKind
+
 logger = get_logger(__name__)
 
-type EventReceiver = Callable[[Any], None]
+type EventReceiver = Callable[[EventEnvelope], None]
 
 
 class EventDispatcher:
     """Lunia 内部事件分发器."""
 
     def __init__(self) -> None:
-        self._receivers: dict[str, list[EventReceiver]] = {}
+        self._receivers: dict[EventKind, list[EventReceiver]] = {}
 
-    def subscribe(self, event_type: str, receiver: EventReceiver) -> None:
+    def subscribe(self, event_type: EventKind, receiver: EventReceiver) -> None:
         """订阅指定事件."""
         receivers = self._receivers.setdefault(event_type, [])
 
         if receiver not in receivers:
             receivers.append(receiver)
 
-    def unsubscribe(self, event_type: str, receiver: EventReceiver) -> None:
+    def unsubscribe(self, event_type: EventKind, receiver: EventReceiver) -> None:
         """取消订阅指定事件."""
         receivers = self._receivers.get(event_type)
 
@@ -34,14 +35,15 @@ class EventDispatcher:
         if not receivers:
             del self._receivers[event_type]
 
-    def dispatch(self, event_type: str, event: Any) -> None:
-        """投递事件给所有订阅者."""
+    def dispatch(self, envelope: EventEnvelope) -> None:
+        """向匹配的订阅者投递同一个信封。"""
 
+        event_type = envelope.event.kind
         receivers = tuple(self._receivers.get(event_type, []))
 
         for receiver in receivers:
             try:
-                receiver(event)
+                receiver(envelope)
             except Exception:
                 logger.exception(
                     "事件投递失败: event_type=%s",

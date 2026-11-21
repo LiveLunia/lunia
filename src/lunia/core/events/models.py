@@ -1,58 +1,73 @@
-from dataclasses import dataclass
-from typing import Literal, TypedDict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
 
 Platform = Literal["qq", "wechat", "telegram", "discord", "web", "cli"]
 ConversationType = Literal["private", "group", "channel"]
+type EventKind = Literal["chat.message", "chat.poke", "chat.recall"]
+
+type JsonValue = (
+    str | int | float | bool | None | tuple[JsonValue, ...] | Mapping[str, JsonValue]
+)
 
 
-class TextSegment(TypedDict):
-    type: Literal["text"]
+@dataclass(frozen=True, slots=True)
+class TextSegment:
     text: str
+    type: Literal["text"] = field(init=False, default="text")
 
 
-class AtSegment(TypedDict):
-    type: Literal["at"]
+@dataclass(frozen=True, slots=True)
+class AtSegment:
     target_id: str
+    type: Literal["at"] = field(init=False, default="at")
 
 
-class ReplySegment(TypedDict):
-    type: Literal["reply"]
+@dataclass(frozen=True, slots=True)
+class ReplySegment:
     message_id: str
+    type: Literal["reply"] = field(init=False, default="reply")
 
 
-class ImageSegment(TypedDict):
-    type: Literal["image"]
+@dataclass(frozen=True, slots=True)
+class ImageSegment:
     file: str | None
     url: str | None
+    type: Literal["image"] = field(init=False, default="image")
 
 
-class RecordSegment(TypedDict):
-    type: Literal["record"]
+@dataclass(frozen=True, slots=True)
+class RecordSegment:
     file: str | None
     url: str | None
     path: str | None
+    type: Literal["record"] = field(init=False, default="record")
 
 
-class VideoSegment(TypedDict):
-    type: Literal["video"]
+@dataclass(frozen=True, slots=True)
+class VideoSegment:
     file: str | None
     url: str | None
+    type: Literal["video"] = field(init=False, default="video")
 
 
-class ForwardSegment(TypedDict):
-    type: Literal["forward"]
+@dataclass(frozen=True, slots=True)
+class ForwardSegment:
     forward_id: str
+    type: Literal["forward"] = field(init=False, default="forward")
 
 
-class JsonSegment(TypedDict):
-    type: Literal["json"]
-    data: str | dict[str, object]
+@dataclass(frozen=True, slots=True)
+class JsonSegment:
+    data: str | Mapping[str, JsonValue]
+    type: Literal["json"] = field(init=False, default="json")
 
 
-class UnknownSegment(TypedDict):
-    type: Literal["unknown"]
+@dataclass(frozen=True, slots=True)
+class UnknownSegment:
     original_type: str
-    data: dict[str, object]
+    data: JsonValue
+    type: Literal["unknown"] = field(init=False, default="unknown")
 
 
 type MessageSegment = (
@@ -68,14 +83,16 @@ type MessageSegment = (
 )
 
 
-class MessagePayload(TypedDict):
+@dataclass(frozen=True, slots=True)
+class MessagePayload:
     """消息字段"""
 
     message_id: str
-    segments: list[MessageSegment]
+    segments: tuple[MessageSegment, ...]
 
 
-class PokePayload(TypedDict):
+@dataclass(frozen=True, slots=True)
+class PokePayload:
     """戳一戳字段"""
 
     target_id: str
@@ -85,7 +102,8 @@ class PokePayload(TypedDict):
     suffix_text: str
 
 
-class RecallPayload(TypedDict):
+@dataclass(frozen=True, slots=True)
+class RecallPayload:
     """撤回字段"""
 
     message_id: str
@@ -94,7 +112,8 @@ class RecallPayload(TypedDict):
     sender_alias: str | None
 
 
-class ChatEventBase(TypedDict):
+@dataclass(frozen=True, slots=True)
+class ChatEventBase:
     """基本聊天事件"""
 
     platform: Platform
@@ -108,25 +127,28 @@ class ChatEventBase(TypedDict):
     timestamp: int
 
 
+@dataclass(frozen=True, slots=True)
 class MessageEvent(ChatEventBase):
     """消息事件"""
 
-    kind: Literal["chat.message"]
     payload: MessagePayload
+    kind: Literal["chat.message"] = field(init=False, default="chat.message")
 
 
+@dataclass(frozen=True, slots=True)
 class PokeEvent(ChatEventBase):
     """戳一戳事件"""
 
-    kind: Literal["chat.poke"]
     payload: PokePayload
+    kind: Literal["chat.poke"] = field(init=False, default="chat.poke")
 
 
+@dataclass(frozen=True, slots=True)
 class RecallEvent(ChatEventBase):
     """撤回事件"""
 
-    kind: Literal["chat.recall"]
     payload: RecallPayload
+    kind: Literal["chat.recall"] = field(init=False, default="chat.recall")
 
 
 type ChatEvent = MessageEvent | PokeEvent | RecallEvent

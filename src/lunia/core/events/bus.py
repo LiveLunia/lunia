@@ -1,9 +1,9 @@
 import asyncio
-from typing import Any
 
 from lunia.core.logging import get_logger
 
 from .dispatcher import EventDispatcher
+from .models import EventEnvelope
 
 logger = get_logger(__name__)
 
@@ -17,7 +17,7 @@ class EventBus:
         maxsize: int = 1024,
     ) -> None:
         self.dispatcher = dispatcher
-        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=maxsize)
+        self.queue: asyncio.Queue[EventEnvelope] = asyncio.Queue(maxsize=maxsize)
         self.dropped_events = 0
         self._task: asyncio.Task[None] | None = None
         self._accepting = False
@@ -50,7 +50,7 @@ class EventBus:
 
         raise RuntimeError("EventBus 投递任务意外结束")
 
-    def publish(self, event_type: str, event: Any) -> bool:
+    def publish(self, envelope: EventEnvelope) -> bool:
         """非阻塞入队；返回是否成功入队"""
         if not self._accepting:
             raise RuntimeError("EventBus 未运行")
@@ -58,14 +58,14 @@ class EventBus:
         self._check_worker()
 
         try:
-            self.queue.put_nowait((event_type, event))
+            self.queue.put_nowait(envelope)
         except asyncio.QueueFull:
             self.dropped_events += 1
 
             if self.dropped_events == 1 or self.dropped_events % 10 == 0:
                 logger.warning(
                     "EventBus 队列已满, 拒收事件: event_type=%s, dropped_events=%d",
-                    event_type,
+                    envelope.event.kind,
                     self.dropped_events,
                 )
             return False
@@ -75,10 +75,10 @@ class EventBus:
     async def _run(self) -> None:
         """按照入队顺序投递事件"""
         while True:
-            event_type, event = await self.queue.get()
+            envelope = await self.queue.get()
 
             try:
-                self.dispatcher.dispatch(event_type, event)
+                self.dispatcher.dispatch(envelope)
             finally:
                 self.queue.task_done()
 

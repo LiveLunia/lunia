@@ -4,7 +4,7 @@ import os
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.core.events.bus import EventBus
 from lunia.core.events.dispatcher import EventDispatcher
-from lunia.core.events.models import EventEnvelope
+from lunia.core.events.models import EventEnvelope, EventKind
 from lunia.core.logging import get_logger, setup_logging
 from lunia.formatters.ui import format_chat_event
 
@@ -25,7 +25,8 @@ async def main() -> None:
         url="ws://127.0.0.1:3799",
         token=os.environ["NAPCAT_TOKEN"],
     )
-    for kind in ("chat.message", "chat.poke", "chat.recall"):
+    chat_kinds: tuple[EventKind, ...] = ("chat.message", "chat.poke", "chat.recall")
+    for kind in chat_kinds:
         dispatcher.subscribe(kind, on_chat_ui)
 
     await bus.start()

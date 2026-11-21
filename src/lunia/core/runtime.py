@@ -8,6 +8,7 @@ from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.dispatcher import EventDispatcher
+from lunia.core.events.models import EventKind
 from lunia.core.logging import setup_logging
 from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
@@ -85,7 +86,8 @@ class Runtime:
         self.message_consumer = AsyncConsumer(self.chat_demo.handle)
 
         # 订阅事件
-        for kind in ("chat.message", "chat.poke", "chat.recall"):
+        chat_kinds: tuple[EventKind, ...] = ("chat.message", "chat.poke", "chat.recall")
+        for kind in chat_kinds:
             self.dispatcher.subscribe(kind, self.chat_consumer.receive)
 
         self.dispatcher.subscribe("chat.poke", self.poke_consumer.receive)

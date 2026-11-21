@@ -46,7 +46,7 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期定位�
 
 查看[架构图](assets/architecture.svg)或下载[可编辑的 Excalidraw 源文件](assets/architecture.excalidraw)。
 
-- **入站链路**：`NapCatClient._receive_loop()` 解码 WebSocket JSON 并按 `echo` 分流（带 `echo` 唤醒 `call_api()` Future，其余同步回调 `NapCatAdapter.on_event()`）。`NapCatAdapter` 调用 `parse_chat()` 解析上报、隔离单条解析异常并跳过不支持的上报，构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)` 后调用 `EventBus.publish(event["kind"], envelope)`。`EventBus` 按入队顺序出队交由 `EventDispatcher.dispatch()` 同步投递给订阅者；单个接收者的投递异常由 Dispatcher 记录，其余订阅者仍会收到事件。
+- **入站链路**：`NapCatClient._receive_loop()` 解码 WebSocket JSON 并按 `echo` 分流（带 `echo` 唤醒 `call_api()` Future，其余同步回调 `NapCatAdapter.on_event()`）。`NapCatAdapter` 调用 `parse_chat()` 生成内部事件 dataclass，隔离单条解析异常并跳过不支持的上报，构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)` 后调用 `EventBus.publish(envelope)`。总线按入队顺序调用 `EventDispatcher.dispatch(envelope)`，分发器按 `envelope.event.kind` 匹配订阅者，向它们交付同一个信封。单个接收者的异常由分发器记录，其余订阅者仍会收到信封。
 - **三路消费者与出站**：三个 `AsyncConsumer` 各自在独立异步任务中串行处理自己的 `mailbox`，彼此并发互不阻塞：
   - `chat_consumer` -> `Runtime.on_chat_ui`（订阅 `chat.message`、`chat.poke`、`chat.recall`）：按需调用 `UserNameResolver.fetch_missing()`（仅补查 `actor_id` 缺失资料，经 `NapCatUserProvider` -> `NapCatAPI` 查询）及 `UserNameResolver.resolve()` / `ConversationResolver.resolve()`，随后经 `format_chat_event()` 输出日志。
   - `message_consumer` -> `ChatDemo.handle`（订阅 `chat.message`）：过滤自身消息、无 `adapter_id` 或空文本消息；群聊要求文本含 `lunia`（不区分大小写），私聊仅响应 `conversation_id == TEST_QQ`。命中后发起单轮 `LLMRequest(model="chat", ...)`，经 `LLMManager` -> `OpenAICompatibleClient` 获取回复，再构造 `SendMessage` 交由 `ActionRouter` -> `NapCatMessageProvider` -> `NapCatAPI.message.send_msg()` 发回来源 Adapter。

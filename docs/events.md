@@ -1,6 +1,6 @@
 # 事件说明
 
-内部事件与信封定义见 [`core/events/models.py`](../src/lunia/core/events/models.py)，QQ 转换逻辑见 [`adapters/napcat/parser.py`](../src/lunia/adapters/napcat/parser.py)。`TypedDict` 用于描述聊天事件字典结构，`EventEnvelope` 使用不可变 `dataclass` 包装来源元信息。
+内部事件与信封定义见 [`core/events/models.py`](../src/lunia/core/events/models.py)，QQ 转换逻辑见 [`adapters/napcat/parser.py`](../src/lunia/adapters/napcat/parser.py)。聊天事件、载荷、消息段和信封采用 `@dataclass(frozen=True, slots=True)`，原始 NapCat 上报仍以字典接收。
 
 ## 事件包装：`EventEnvelope` 与 `LuniaEvent`
 
@@ -44,7 +44,7 @@ class EventEnvelope:
 
 ### 消息：`chat.message`
 
-对应 `post_type == "message"`，操作者为消息发送者。载荷包含 `message_id: str` 和 `segments: list[MessageSegment]`。昵称来自 `sender.nickname`，别名取群聊 `sender.card` 或私聊 `sender.remark`。
+对应 `post_type == "message"`，操作者为消息发送者。载荷包含 `message_id: str` 和 `segments: tuple[MessageSegment, ...]`。昵称来自 `sender.nickname`，别名取群聊 `sender.card` 或私聊 `sender.remark`。
 
 `parse_segments` 处理消息段数组，不解析字符串形式的 CQ 码。
 
@@ -57,10 +57,12 @@ class EventEnvelope:
 | `record` | `file`、`url`、`path` | 可空字符串，保留语音定位信息 |
 | `video` | `file`、`url` | 可空字符串，保留视频定位信息 |
 | `forward` | `forward_id: str` | 合并转发 ID，不展开内容 |
-| `json` | `data: str \| dict[str, object]` | 保留 JSON 卡片内容 |
-| `unknown` | `original_type: str`、`data: dict[str, object]` | 保留未识别类型及其原始数据 |
+| `json` | `data: str \| Mapping[str, JsonValue]` | 保留 JSON 卡片内容 |
+| `unknown` | `original_type: str`、`data: JsonValue` | 保留未识别类型及其原始数据 |
 
 JSON 卡片内容既非字符串也非字典时，转换为 `original_type == "json"` 的未知消息段。媒体消息段的结构保留不包含下载、识别或理解媒体内容。
+
+解析 JSON 卡片和未知段时，JSON 对象转换成只读映射，数组转换成元组，标量原样保留。直接构造这些消息段的调用者负责提供只读的嵌套数据。
 
 ### 戳一戳：`chat.poke`
 
@@ -89,12 +91,12 @@ JSON 卡片内容既非字符串也非字典时，转换为 `original_type == "j
 
 1. `NapCatClient` 将 JSON 解码为字典；非法 JSON 会记录警告并跳过。
 2. `echo` 不为 `None` 的数据作为 API 响应唤醒对应 Future，不送入聊天解析器。
-3. 其余数据通过同步回调交给 `NapCatAdapter.on_event`，由 Adapter 调用 `parse_chat`。解析异常会记录并跳过；不支持的上报（包括心跳和其他通知）返回 `None`，不投递聊天事件。
-4. Adapter 构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)`，调用 `EventBus.publish(event["kind"], envelope)`，同步尝试将 `(event_type, envelope)` 放入总线队列；返回 `False` 时记录调试日志。
-5. 总线后台任务 `lunia-event-bus` 按入队顺序调用 `EventDispatcher.dispatch(event_type, envelope)`。分发器快照当前订阅列表，按注册顺序同步调用 `EventReceiver` 回调并交付同一个 `EventEnvelope` 对象。
+3. 其余数据通过同步回调交给 `NapCatAdapter.on_event`，由 Adapter 调用 `parse_chat`。时间戳或文本类型错误会触发解析异常，由 Adapter 记录并跳过；类型错误的可选名称视为缺失。不支持的上报（包括心跳和其他通知）返回 `None`，不投递聊天事件。
+4. Adapter 构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)`，调用 `EventBus.publish(envelope)` 同步尝试入队，返回 `False` 时记录调试日志。
+5. 总线后台任务 `lunia-event-bus` 按入队顺序调用 `EventDispatcher.dispatch(envelope)`。分发器从 `envelope.event.kind` 匹配订阅，快照当前订阅列表，按注册顺序调用 `receiver(envelope)`。
 6. `Runtime` 中的 `AsyncConsumer.receive(envelope)` 将信封放入各自的 `mailbox`（默认容量 256）。每个消费者在独立异步任务中串行等待处理器完成，不同消费者可并发执行。
 
-聊天文本消费者（`Runtime.on_chat_ui`）按需调用 `UserNameResolver`（其中 `fetch_missing` 仅补查 `actor_id` 的缺失资料，`resolve` 同时从缓存补全戳一戳目标和撤回原发送者）与 `ConversationResolver`，并使用补全后的事件副本；`ChatDemo` 与 `Runtime.on_poke` 直接读取 `envelope.event`（`ChatDemo` 同时使用 `envelope.adapter_id` 进行出站路由）。处理器应把原始事件字典视为只读，因为多个订阅者共享同一份对象。
+聊天文本消费者（`log_chat_event`）按需调用 `UserNameResolver` 与 `ConversationResolver`。资料查询仅补查操作者，缓存还可补全戳一戳目标和撤回原发送者。两个 Resolver 用 `dataclasses.replace()` 创建需要补全的事件或载荷副本，订阅者共享原始信封与事件。`ChatDemo` 和 `reply_to_poke` 读取 `envelope.event`，通过 `envelope.adapter_id` 将回复交给来源实例。
 
 ### 队列、异常与停止
 

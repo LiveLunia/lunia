@@ -1,7 +1,7 @@
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
-from lunia.core.events.models import EventEnvelope
+from lunia.core.events.models import EventEnvelope, MessageEvent, TextSegment
 from lunia.core.logging import get_logger
 from lunia.llm import LLMManager, LLMRequest, Message
 
@@ -25,10 +25,10 @@ class ChatDemo:
         """处理聊天事件并调用 LLM 回复。"""
         event = envelope.event
 
-        if event["kind"] != "chat.message":
+        if not isinstance(event, MessageEvent):
             return
 
-        if event["actor_id"] == event["account_id"]:
+        if event.actor_id == event.account_id:
             return
 
         if envelope.adapter_id is None:
@@ -36,20 +36,20 @@ class ChatDemo:
             return
 
         text = "".join(
-            segment["text"]
-            for segment in event["payload"]["segments"]
-            if segment["type"] == "text"
+            segment.text
+            for segment in event.payload.segments
+            if isinstance(segment, TextSegment)
         ).strip()
 
         if not text:
             return
 
-        if event["conversation_type"] == "group" and "lunia" not in text.lower():
+        if event.conversation_type == "group" and "lunia" not in text.lower():
             return
 
         if (
-            event["conversation_type"] == "private"
-            and event["conversation_id"] != self._test_qq
+            event.conversation_type == "private"
+            and event.conversation_id != self._test_qq
         ):
             return
 
@@ -74,8 +74,8 @@ class ChatDemo:
 
             action = SendMessage(
                 adapter_id=envelope.adapter_id,
-                conversation_type=event["conversation_type"],
-                conversation_id=event["conversation_id"],
+                conversation_type=event.conversation_type,
+                conversation_id=event.conversation_id,
                 content=response.content,
             )
 

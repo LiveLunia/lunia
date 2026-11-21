@@ -1,9 +1,8 @@
 import asyncio
-import json
 from typing import Any
 
 from lunia.core.events.bus import EventBus
-from lunia.core.events.models import EventEnvelope
+from lunia.core.events.models import EventEnvelope, MessageEvent, UnknownSegment
 from lunia.core.logging import get_logger
 from lunia.core.providers import AdapterProviders
 
@@ -55,25 +54,22 @@ class NapCatAdapter:
         if event is None:
             return
 
-        if event["kind"] == "chat.message":
-            for segment in event["payload"]["segments"]:
-                if segment["type"] == "unknown":
-                    logger.debug("未知消息类型: %s", segment["original_type"])
-        logger.debug(
-            "Lunia 解析结果:\n%s",
-            json.dumps(event, ensure_ascii=False, indent=2),
-        )
+        if isinstance(event, MessageEvent):
+            for segment in event.payload.segments:
+                if isinstance(segment, UnknownSegment):
+                    logger.debug("未知消息类型: %s", segment.original_type)
+        logger.debug("Lunia 解析结果: %r", event)
 
         envelope = EventEnvelope(
             adapter_id=self.adapter_id,
             event=event,
         )
 
-        accepted = self._bus.publish(event["kind"], envelope)
+        accepted = self._bus.publish(envelope)
         if not accepted:
             logger.debug(
                 "NapCat 事件未被 EventBus 接收: %s",
-                event["kind"],
+                event.kind,
             )
 
     async def start(self) -> None:
