@@ -36,10 +36,14 @@ class NapCatAdapter:
             message=NapCatMessageProvider(self._api),
             user=NapCatUserProvider(self._api),
         )
+        self._accepting_events = True
         self._task: asyncio.Task[None] | None = None
 
     def on_event(self, data: dict[str, Any]) -> None:
         """同步解析上报并将聊天事件入队。"""
+        if not self._accepting_events:
+            return
+
         try:
             event = parse_chat(data)
         except Exception:
@@ -76,6 +80,7 @@ class NapCatAdapter:
         if self._task is not None:
             raise RuntimeError("NapCatAdapter 已启动")
 
+        self._accepting_events = True
         self._task = asyncio.create_task(
             self._client.run(),
             name=f"napcat-{self.adapter_id}",
@@ -85,18 +90,34 @@ class NapCatAdapter:
         if self._task is None:
             raise RuntimeError("NapCatAdapter 尚未启动")
 
-        await self._task
+        # 等待方取消时保留连接，已接收的事件仍可能需要发送回复。
+        await asyncio.shield(self._task)
+
+    def stop_accepting_events(self) -> None:
+        """停止发布上报，连接继续接收待完成的 API 响应。"""
+        self._accepting_events = False
 
     async def stop(self) -> None:
-        if self._task is None:
+        self.stop_accepting_events()
+        task = self._task
+        if task is None:
             return
 
-        task = self._task
-        task.cancel()
+        if not task.done() and not task.cancelling():
+            task.cancel()
+        stopped = asyncio.gather(task, return_exceptions=True)
 
         try:
-            await task
+            (result,) = await asyncio.shield(stopped)
         except asyncio.CancelledError:
-            pass
+            # 连接正在执行关闭流程，调用方的取消仍须向上传递。
+            await stopped
+            raise
         finally:
-            self._task = None
+            if self._task is task:
+                self._task = None
+
+        if isinstance(result, BaseException) and not isinstance(
+            result, asyncio.CancelledError
+        ):
+            raise result

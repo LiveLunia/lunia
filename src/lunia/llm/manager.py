@@ -1,3 +1,5 @@
+import asyncio
+
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.llm.types import LLMRequest, LLMResponse
@@ -39,6 +41,7 @@ class LLMManager:
         return await client.complete(
             model=config.model_id,
             messages=request.messages,
+            max_tokens=request.max_tokens,
         )
 
     async def close(self) -> None:
@@ -47,5 +50,18 @@ class LLMManager:
 
         self._closed = True
 
-        for client in self._clients.values():
-            await client.close()
+        closing = asyncio.gather(
+            *(client.close() for client in self._clients.values()),
+            return_exceptions=True,
+        )
+        try:
+            results = await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            await closing
+            raise
+
+        failures = [result for result in results if isinstance(result, BaseException)]
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise BaseExceptionGroup("关闭 LLM 客户端失败", failures)

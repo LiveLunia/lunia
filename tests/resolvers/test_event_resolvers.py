@@ -2,6 +2,8 @@ import asyncio
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from lunia.adapters.napcat.parser import parse_chat
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.models import (
@@ -13,6 +15,7 @@ from lunia.core.events.models import (
     TextSegment,
 )
 from lunia.core.providers import UserProvider
+from lunia.formatters.ui import format_chat_event
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 
@@ -99,6 +102,70 @@ def test_user_resolver_replaces_only_enriched_poke_and_recall_payloads() -> None
     assert poke.actor_name is None and recall.actor_name is None
     assert poke.payload.target_name is None and poke.payload.target_alias is None
     assert recall.payload.sender_name is None and recall.payload.sender_alias is None
+
+    named_poke = replace(
+        poke, payload=replace(poke.payload, target_name="事件目标", target_alias="")
+    )
+    named_recall = replace(
+        recall,
+        payload=replace(
+            recall.payload, sender_name="事件发送者", sender_alias="事件名片"
+        ),
+    )
+    assert resolver.resolve(named_poke) == replace(
+        named_poke,
+        actor_name="操作者",
+        payload=replace(named_poke.payload, target_alias=None),
+    )
+    assert resolver.resolve(named_recall) == replace(named_recall, actor_name="操作者")
+
+
+def test_event_names_take_priority_and_empty_card_uses_nickname() -> None:
+    resolver = UserNameResolver(UserNameCache())
+    event = replace(_group_message(), actor_name="事件昵称", actor_alias="")
+    provider = AsyncMock(spec=UserProvider)
+
+    asyncio.run(resolver.fetch_missing(event, provider))
+    resolved = resolver.resolve(event)
+
+    provider.get_user_name.assert_not_awaited()
+    assert resolved.actor_name == "事件昵称"
+    assert resolved.actor_alias is None
+    assert format_chat_event(resolved).endswith(" <- 事件昵称: hello")
+    assert event.actor_alias == ""
+
+
+@pytest.mark.parametrize("remote_alias", ["", None])
+def test_successful_lookup_without_alias_is_cached(remote_alias: str | None) -> None:
+    resolver = UserNameResolver(UserNameCache())
+    event = _group_message()
+    provider = AsyncMock(spec=UserProvider)
+    provider.get_user_name.return_value = ("远程昵称", remote_alias)
+
+    async def scenario() -> None:
+        await resolver.fetch_missing(event, provider)
+        await resolver.fetch_missing(event, provider)
+
+    asyncio.run(scenario())
+
+    provider.get_user_name.assert_awaited_once()
+    assert resolver.resolve(event) == replace(event, actor_name="远程昵称")
+
+
+@pytest.mark.parametrize("failure", [None, ConnectionError("查询断开")])
+def test_lookup_failure_keeps_available_names(failure: Exception | None) -> None:
+    resolver = UserNameResolver(UserNameCache())
+    event = replace(_group_message(), actor_name="事件昵称")
+    provider = AsyncMock(spec=UserProvider)
+    provider.get_user_name.return_value = None
+    provider.get_user_name.side_effect = failure
+    resolver.resolve(replace(event, actor_name="旧昵称"))
+
+    asyncio.run(resolver.fetch_missing(event, provider))
+
+    provider.get_user_name.assert_awaited_once()
+    assert resolver.resolve(event) == event
+    assert resolver.resolve(_group_message()).actor_name == "事件昵称"
 
 
 def test_conversation_resolver_preserves_event_and_shared_payload() -> None:

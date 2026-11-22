@@ -8,7 +8,10 @@ from lunia.core.events.models import (
     PokeEvent,
     RecallEvent,
 )
+from lunia.core.logging import get_logger
 from lunia.core.providers import UserProvider
+
+logger = get_logger(__name__)
 
 
 def make_user_name_key(
@@ -39,7 +42,7 @@ class UserNameResolver:
         self._cache = cache
 
     async def fetch_missing(self, event: ChatEvent, provider: UserProvider) -> None:
-        """使用 Provider 查询缺失的用户昵称并更新缓存."""
+        """先使用事件和缓存，再向 Provider 补查未知字段。"""
         user_id = event.actor_id
         if user_id is None:
             return
@@ -48,6 +51,9 @@ class UserNameResolver:
         if key is None:
             return
 
+        self._cache.update(
+            key, nickname=event.actor_name or None, alias=event.actor_alias
+        )
         names = self._cache.get(key)
         if (
             names is not None
@@ -56,26 +62,32 @@ class UserNameResolver:
         ):
             return
 
-        result = await provider.get_user_name(
-            conversation_type=event.conversation_type,
-            conversation_id=event.conversation_id,
-            user_id=user_id,
-        )
+        try:
+            result = await provider.get_user_name(
+                conversation_type=event.conversation_type,
+                conversation_id=event.conversation_id,
+                user_id=user_id,
+            )
+        except Exception:
+            logger.exception("查询用户名称失败: user_id=%s", user_id)
+            return
+
         if result is None:
             return
 
         current = self._cache.get(key)
 
         nickname, alias = result
-        nickname = nickname or None
-        alias = alias or None
-
         self._cache.update(
             key,
             nickname=(
-                nickname if current is None or current["nickname"] is None else None
+                (nickname or "")
+                if current is None or current["nickname"] is None
+                else None
             ),
-            alias=(alias if current is None or current["alias"] is None else None),
+            alias=(
+                (alias or "") if current is None or current["alias"] is None else None
+            ),
         )
 
     def _get_names(
@@ -86,7 +98,11 @@ class UserNameResolver:
         """根据事件上下文查询指定用户的名称缓存。"""
         key = make_user_name_key(event, user_id)
         entry = self._cache.get(key) if key is not None else None
-        return (entry["nickname"], entry["alias"]) if entry is not None else None
+        return (
+            (entry["nickname"] or None, entry["alias"] or None)
+            if entry is not None
+            else None
+        )
 
     def resolve(self, event: ChatEvent) -> ChatEvent:
         """学习当前事件提供的名称，补全事件涉及用户的名称。"""
@@ -94,7 +110,7 @@ class UserNameResolver:
         if actor_key is not None:
             self._cache.update(
                 actor_key,
-                nickname=event.actor_name,
+                nickname=event.actor_name or None,
                 alias=event.actor_alias,
             )
 
@@ -102,32 +118,42 @@ class UserNameResolver:
             if actor_names is not None:
                 event = replace(
                     event,
-                    actor_name=actor_names["nickname"],
-                    actor_alias=actor_names["alias"],
+                    actor_name=actor_names["nickname"] or None,
+                    actor_alias=actor_names["alias"] or None,
                 )
 
         if isinstance(event, PokeEvent):
-            names = self._get_names(event, event.payload.target_id)
+            payload = event.payload
+            names = self._get_names(event, payload.target_id)
             if names is not None:
                 target_name, target_alias = names
                 return replace(
                     event,
                     payload=replace(
-                        event.payload,
-                        target_name=target_name,
-                        target_alias=target_alias,
+                        payload,
+                        target_name=payload.target_name or target_name,
+                        target_alias=(
+                            target_alias
+                            if payload.target_alias is None
+                            else payload.target_alias or None
+                        ),
                     ),
                 )
         elif isinstance(event, RecallEvent):
-            names = self._get_names(event, event.payload.sender_id)
+            payload = event.payload
+            names = self._get_names(event, payload.sender_id)
             if names is not None:
                 sender_name, sender_alias = names
                 return replace(
                     event,
                     payload=replace(
-                        event.payload,
-                        sender_name=sender_name,
-                        sender_alias=sender_alias,
+                        payload,
+                        sender_name=payload.sender_name or sender_name,
+                        sender_alias=(
+                            sender_alias
+                            if payload.sender_alias is None
+                            else payload.sender_alias or None
+                        ),
                     ),
                 )
 

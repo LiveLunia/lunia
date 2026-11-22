@@ -38,7 +38,7 @@ class UserNameCache:
         nickname: str | None = None,
         alias: str | None = None,
     ) -> None:
-        """更新缓存"""
+        """更新已知字段，空字符串表示已确认缺少该名称。"""
         if nickname is None and alias is None:
             return
 
@@ -48,10 +48,10 @@ class UserNameCache:
         )
 
         if nickname is not None:
-            entry["nickname"] = nickname or None
+            entry["nickname"] = nickname
 
         if alias is not None:
-            entry["alias"] = alias or None
+            entry["alias"] = alias
 
 
 type _ConversationKey = tuple[

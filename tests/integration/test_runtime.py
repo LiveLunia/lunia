@@ -8,7 +8,7 @@ from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
 from lunia.core.events.models import ConversationType
 from lunia.core.runtime import Runtime
-from lunia.llm import LLMResponse, Message
+from lunia.llm import LLMRequest, LLMResponse, Message
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 
 
@@ -81,13 +81,13 @@ def test_napcat_events_reach_runtime_consumers(
 
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
-        try:
-            await asyncio.wait_for(runtime.run(), timeout=5)
-        finally:
-            await runtime.llm.close()
+        await asyncio.wait_for(runtime.run(), timeout=5)
+        with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
+            await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
         complete.assert_awaited_once()
         assert complete.await_args.kwargs["model"] == "deepseek-flash"
+        assert complete.await_args.kwargs["max_tokens"] is None
         assert complete.await_args.kwargs["messages"][-1] == Message(
             role="user", content=text
         )
@@ -126,3 +126,123 @@ def test_napcat_events_reach_runtime_consumers(
     assert messages[0].endswith(f": {text}")
     assert messages[1].endswith("戳了戳你")
     assert messages[2].endswith("撤回了一条消息")
+
+
+def test_runtime_releases_resources_after_adapter_start_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        runtime = Runtime(
+            napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
+        )
+        monkeypatch.setattr(
+            runtime.adapter,
+            "start",
+            AsyncMock(side_effect=RuntimeError("连接任务启动失败")),
+        )
+        with pytest.raises(RuntimeError, match="连接任务启动失败"):
+            await asyncio.wait_for(runtime.run(), timeout=1)
+
+        with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
+            await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bus_close_fails", [False, True])
+def test_runtime_drains_replies_before_closing_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    bus_close_fails: bool,
+) -> None:
+    async def scenario() -> None:
+        runtime = Runtime(
+            napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
+        )
+        connected = asyncio.Event()
+        generating = asyncio.Event()
+        bus_stopped = asyncio.Event()
+        release_reply = asyncio.Event()
+        steps: list[str] = []
+        stop_bus = runtime.bus.stop
+        close_llm = runtime.llm.close
+
+        async def keep_connection(_client: NapCatClient) -> None:
+            connected.set()
+            try:
+                await asyncio.Future()
+            finally:
+                steps.append("NapCat closed")
+
+        async def complete(**_kwargs: object) -> LLMResponse:
+            generating.set()
+            await release_reply.wait()
+            return LLMResponse(content="排空期间回复", model="deepseek-flash")
+
+        async def call_api(
+            _client: NapCatClient,
+            action: str,
+            params: dict[str, object],
+            timeout: float | None = 10.0,
+        ) -> dict[str, object]:
+            assert "NapCat closed" not in steps
+            if action == "send_msg":
+                assert params["message"] == "排空期间回复"
+                steps.append("reply sent")
+            return {"status": "ok", "retcode": 0, "data": None}
+
+        async def finish_bus() -> None:
+            await stop_bus()
+            bus_stopped.set()
+            if bus_close_fails:
+                raise RuntimeError("总线关闭失败")
+
+        async def finish_llm() -> None:
+            await close_llm()
+            steps.append("LLM closed")
+
+        monkeypatch.setattr(NapCatClient, "run", keep_connection)
+        monkeypatch.setattr(NapCatClient, "call_api", call_api)
+        model = AsyncMock(side_effect=complete)
+        monkeypatch.setattr(OpenAICompatibleClient, "complete", model)
+        monkeypatch.setattr(runtime.bus, "stop", finish_bus)
+        monkeypatch.setattr(runtime.llm, "close", finish_llm)
+        event = {
+            "post_type": "message",
+            "self_id": 1,
+            "user_id": 2,
+            "time": 123,
+            "message_id": 42,
+            "message": [{"type": "text", "data": {"text": "hello"}}],
+        }
+        task = asyncio.create_task(runtime.run())
+        try:
+            async with asyncio.timeout(2):
+                await connected.wait()
+                runtime.adapter.on_event(event)
+                await generating.wait()
+                task.cancel()
+                await bus_stopped.wait()
+                assert steps == []
+                # 模拟关闭输入后、连接仍开着时到达的新上报。
+                runtime.adapter.on_event({**event, "message_id": 43})
+                release_reply.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+            assert steps == ["reply sent", "NapCat closed", "LLM closed"]
+            model.assert_awaited_once()
+            assert asyncio.all_tasks() == {asyncio.current_task()}
+        finally:
+            release_reply.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if "LLM closed" not in steps:
+                await close_llm()
+
+    asyncio.run(scenario())
+
+    if bus_close_fails:
+        assert "Runtime 退出清理失败" in caplog.messages

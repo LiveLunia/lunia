@@ -150,6 +150,27 @@ def test_bus_stop_timeout() -> None:
     asyncio.run(scenario())
 
 
+def test_consumer_stop_reclaims_cancelled_worker_with_pending_events() -> None:
+    async def scenario() -> None:
+        async def cancel_worker(_envelope: EventEnvelope) -> None:
+            raise asyncio.CancelledError()
+
+        consumer = AsyncConsumer(cancel_worker)
+        consumer.receive(_message_envelope())
+        consumer.receive(_message_envelope(2))
+        consumer.start()
+        with pytest.raises(RuntimeError, match="AsyncConsumer 已启动"):
+            consumer.start()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(consumer.stop(), timeout=1)
+
+        await consumer.stop()
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(scenario())
+
+
 def test_dispatcher_matches_kind_and_isolates_receivers(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

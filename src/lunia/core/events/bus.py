@@ -122,18 +122,10 @@ class EventBus:
         finally:
             if not drain.done():
                 drain.cancel()
-
-            await asyncio.gather(
-                drain,
-                return_exceptions=True,
-            )
-
             if not worker.done():
                 worker.cancel()
 
-            await asyncio.gather(
-                worker,
-                return_exceptions=True,
-            )
-
-            self._task = None
+            try:
+                await asyncio.gather(drain, worker, return_exceptions=True)
+            finally:
+                self._task = None

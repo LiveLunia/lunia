@@ -66,7 +66,6 @@ class ChatDemo:
                 ),
                 Message(role="user", content=text),
             ],
-            max_tokens=512,
         )
 
         try:

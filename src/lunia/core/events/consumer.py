@@ -26,6 +26,8 @@ class AsyncConsumer:
         self.mailbox.put_nowait(envelope)
 
     def start(self) -> None:
+        if self._task is not None:
+            raise RuntimeError("AsyncConsumer 已启动")
         self._task = asyncio.create_task(self.run())
 
     async def run(self) -> None:
@@ -40,15 +42,24 @@ class AsyncConsumer:
                 self.mailbox.task_done()
 
     async def stop(self) -> None:
-        if self._task is None:
+        worker = self._task
+        if worker is None:
             return
 
-        await self.mailbox.join()
-        self._task.cancel()
-
+        drain = asyncio.create_task(self.mailbox.join())
         try:
-            await self._task
-        except asyncio.CancelledError:
-            pass
-
-        self._task = None
+            done, _ = await asyncio.wait(
+                (drain, worker), return_when=asyncio.FIRST_COMPLETED
+            )
+            if worker in done:
+                await worker
+                raise RuntimeError("AsyncConsumer 任务意外结束")
+        finally:
+            drain.cancel()
+            if not worker.done() and not worker.cancelling():
+                worker.cancel()
+            try:
+                await asyncio.gather(drain, worker, return_exceptions=True)
+            finally:
+                if self._task is worker:
+                    self._task = None

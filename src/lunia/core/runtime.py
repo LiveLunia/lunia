@@ -1,5 +1,6 @@
 import asyncio
 import os
+from contextlib import AsyncExitStack
 from functools import partial
 
 from lunia.adapters.napcat.adapter import NapCatAdapter
@@ -9,7 +10,7 @@ from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.dispatcher import EventDispatcher
 from lunia.core.events.models import EventKind
-from lunia.core.logging import setup_logging
+from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
@@ -17,6 +18,8 @@ from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
+
+logger = get_logger(__name__)
 
 
 class Runtime:
@@ -108,13 +111,26 @@ class Runtime:
 
             await self.adapter.start()
             await self.adapter.run()
-        finally:
-            await self.bus.stop()
-            await asyncio.gather(
-                self.chat_consumer.stop(),
-                self.poke_consumer.stop(),
-                self.message_consumer.stop(),
-            )
+        except BaseException as run_error:
+            try:
+                await self._shutdown()
+            except Exception as shutdown_error:
+                if shutdown_error is not run_error:
+                    logger.exception("Runtime 退出清理失败")
+            raise
+        else:
+            await self._shutdown()
+
+    async def _shutdown(self) -> None:
+        # 按注册的逆序清理，任一阶段失败时仍会执行剩余步骤。
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(self.llm.close)
+            cleanup.push_async_callback(self.adapter.stop)
+            cleanup.push_async_callback(self.message_consumer.stop)
+            cleanup.push_async_callback(self.poke_consumer.stop)
+            cleanup.push_async_callback(self.chat_consumer.stop)
+            cleanup.push_async_callback(self.bus.stop)
+            cleanup.callback(self.adapter.stop_accepting_events)
 
 
 async def main() -> None:

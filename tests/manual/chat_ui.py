@@ -30,11 +30,15 @@ async def main() -> None:
         dispatcher.subscribe(kind, on_chat_ui)
 
     await bus.start()
-    await adapter.start()
     try:
+        await adapter.start()
         await adapter.run()
     finally:
-        await bus.stop()
+        adapter.stop_accepting_events()
+        try:
+            await bus.stop()
+        finally:
+            await adapter.stop()
 
 
 if __name__ == "__main__":
