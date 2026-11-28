@@ -14,6 +14,9 @@ from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
+from lunia.harness.conversation import ConversationHarness
+from lunia.harness.engine import HarnessEngine
+from lunia.harness.session import SessionStore
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
@@ -69,6 +72,18 @@ class Runtime:
             },
         )
 
+        # 创建 Harness
+        self.session_store = SessionStore()
+
+        self.harness_engine = HarnessEngine(self.llm)
+
+        self.harness = ConversationHarness(
+            engine=self.harness_engine,
+            store=self.session_store,
+            system_prompt="你是小鸽子，一个自然可爱的虚拟角色。",
+            max_turns=20,
+        )
+
         # 创建事件消费者
         self.chat_consumer = AsyncConsumer(
             partial(
@@ -82,7 +97,7 @@ class Runtime:
             partial(reply_to_poke, actions=self.action_router)
         )
         self.chat_demo = ChatDemo(
-            llm=self.llm,
+            harness=self.harness,
             actions=self.action_router,
             test_qq=test_qq,
         )

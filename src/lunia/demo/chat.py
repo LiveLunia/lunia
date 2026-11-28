@@ -3,7 +3,8 @@ from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import EventEnvelope, MessageEvent, TextSegment
 from lunia.core.logging import get_logger
-from lunia.llm import LLMManager, LLMRequest, Message
+from lunia.harness.conversation import ConversationHarness
+from lunia.harness.session import SessionKey
 
 logger = get_logger(__name__)
 
@@ -13,12 +14,12 @@ class ChatDemo:
 
     def __init__(
         self,
-        llm: LLMManager,
+        harness: ConversationHarness,
         actions: ActionRouter,
         test_qq: str,
     ) -> None:
-        self.llm = llm
-        self.actions = actions
+        self._harness = harness
+        self._actions = actions
         self._test_qq = test_qq
 
     async def handle(self, envelope: EventEnvelope) -> None:
@@ -53,23 +54,14 @@ class ChatDemo:
         ):
             return
 
-        # 构建模型请求
-        request = LLMRequest(
-            model="chat",
-            messages=[
-                Message(
-                    role="system",
-                    content=(
-                        "你是 Lunia，一位自然、亲切的虚拟角色。"
-                        "请简洁地回应用户，不要使用助手式套话。"
-                    ),
-                ),
-                Message(role="user", content=text),
-            ],
+        key = SessionKey(
+            adapter_id=envelope.adapter_id,
+            conversation_type=event.conversation_type,
+            conversation_id=event.conversation_id,
         )
 
         try:
-            response = await self.llm.complete(request)
+            response = await self._harness.chat(key, text)
 
             action = SendMessage(
                 adapter_id=envelope.adapter_id,
@@ -78,7 +70,7 @@ class ChatDemo:
                 content=response.content,
             )
 
-            await self.actions.execute(action)
+            await self._actions.execute(action)
 
         except ActionRejectedError as exc:
             logger.error("消息发送失败: %s", exc)

@@ -165,18 +165,23 @@ def _parse_base(
 
 def parse_message(data: dict[str, Any]) -> MessageEvent:
     sender = data.get("sender") or {}
-    actor_id = str(data["user_id"])
+    outgoing = data.get("post_type") == "message_sent"
+    actor_id = str(data["self_id"] if outgoing else data["user_id"])
 
     group_id = data.get("group_id")
     is_group = group_id is not None
 
+    fields = _parse_base(
+        data,
+        actor_id=actor_id,
+        actor_name=_optional_name(sender.get("nickname")),
+        actor_alias=_optional_name(sender.get("card" if is_group else "remark")),
+    )
+    if outgoing and not is_group and data.get("target_id") is not None:
+        fields["conversation_id"] = str(data["target_id"])
+
     return MessageEvent(
-        **_parse_base(
-            data,
-            actor_id=actor_id,
-            actor_name=_optional_name(sender.get("nickname")),
-            actor_alias=_optional_name(sender.get("card" if is_group else "remark")),
-        ),
+        **fields,
         payload=MessagePayload(
             message_id=str(data["message_id"]),
             segments=parse_segments(data["message"]),
@@ -231,7 +236,7 @@ def parse_chat(data: dict[str, Any]) -> ChatEvent | None:
     post_type = data.get("post_type")
     notice_type = data.get("notice_type")
 
-    if post_type == "message":
+    if post_type in ("message", "message_sent"):
         return parse_message(data)
     if post_type == "notice":
         if notice_type == "notify" and data.get("sub_type") == "poke":

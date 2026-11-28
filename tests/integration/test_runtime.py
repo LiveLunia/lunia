@@ -8,6 +8,7 @@ from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
 from lunia.core.events.models import ConversationType
 from lunia.core.runtime import Runtime
+from lunia.harness.session import SessionKey
 from lunia.llm import LLMRequest, LLMResponse, Message
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 
@@ -22,12 +23,18 @@ def test_napcat_events_reach_runtime_consumers(
     caplog.set_level(logging.INFO, logger=logger_name)
     is_group = conversation_type == "group"
     text = "Hello Lunia" if is_group else "Hello from private chat"
+    follow_up = "Lunia, remember me?"
+    first_reply = "离线模型回复"
+    second_reply = "离线模型再次回复"
     main_url = "ws://127.0.0.1:3799"
     source_url = "ws://secondary.invalid"
 
     async def scenario() -> None:
         complete = AsyncMock(
-            return_value=LLMResponse(content="离线模型回复", model="deepseek-flash")
+            side_effect=[
+                LLMResponse(content=first_reply, model="deepseek-flash"),
+                LLMResponse(content=second_reply, model="deepseek-flash"),
+            ]
         )
         monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
         runtime = Runtime(
@@ -78,6 +85,25 @@ def test_napcat_events_reach_runtime_consumers(
                     "operator_id": 2,
                 }
             )
+            source.on_event(
+                {
+                    **common,
+                    "post_type": "message",
+                    "message_id": 43,
+                    "message": [{"type": "text", "data": {"text": follow_up}}],
+                }
+            )
+
+            source.on_event(
+                {
+                    **common,
+                    "post_type": "message_sent",
+                    "user_id": 1,
+                    "target_id": 2,
+                    "message_id": 44,
+                    "message": [{"type": "text", "data": {"text": "Lunia 已发送"}}],
+                }
+            )
 
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
@@ -85,12 +111,31 @@ def test_napcat_events_reach_runtime_consumers(
         with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
-        complete.assert_awaited_once()
-        assert complete.await_args.kwargs["model"] == "deepseek-flash"
-        assert complete.await_args.kwargs["max_tokens"] is None
-        assert complete.await_args.kwargs["messages"][-1] == Message(
-            role="user", content=text
-        )
+        system = Message(role="system", content="你是小鸽子，一个自然可爱的虚拟角色。")
+        first_turn = [
+            Message(role="user", content=text),
+            Message(role="assistant", content=first_reply),
+        ]
+        second_user = Message(role="user", content=follow_up)
+        assert [call.kwargs for call in complete.await_args_list] == [
+            {
+                "model": "deepseek-flash",
+                "max_tokens": None,
+                "messages": [system, first_turn[0]],
+            },
+            {
+                "model": "deepseek-flash",
+                "max_tokens": None,
+                "messages": [system, *first_turn, second_user],
+            },
+        ]
+        conversation_id = "10" if is_group else "2"
+        key = SessionKey("secondary", conversation_type, conversation_id)
+        assert runtime.session_store.get_or_create(key).messages == [
+            *first_turn,
+            second_user,
+            Message(role="assistant", content=second_reply),
+        ]
         send_target = {"group_id": "10"} if is_group else {"user_id": "2"}
         assert [call for call in api_calls if call[1] == "send_msg"] == [
             (
@@ -98,11 +143,12 @@ def test_napcat_events_reach_runtime_consumers(
                 "send_msg",
                 {
                     "message_type": conversation_type,
-                    "message": "离线模型回复",
+                    "message": reply,
                     **send_target,
                 },
                 10.0,
             )
+            for reply in (first_reply, second_reply)
         ]
         poke_params = (
             {"group_id": "10", "user_id": "2"} if is_group else {"user_id": "2"}
@@ -112,7 +158,13 @@ def test_napcat_events_reach_runtime_consumers(
             (poke_url, "send_poke", poke_params, 10.0)
         ]
         lookup = "get_group_member_info" if is_group else "get_stranger_info"
-        expected_lookup_sources = [source_url, poke_url, main_url]
+        expected_lookup_sources = [
+            source_url,
+            poke_url,
+            main_url,
+            source_url,
+            source_url,
+        ]
         assert [
             call[0] for call in api_calls if call[1] == lookup
         ] == expected_lookup_sources
@@ -122,10 +174,13 @@ def test_napcat_events_reach_runtime_consumers(
     messages = [
         record.getMessage() for record in caplog.records if record.name == logger_name
     ]
-    assert len(messages) == 3
+    assert len(messages) == 5
     assert messages[0].endswith(f": {text}")
     assert messages[1].endswith("戳了戳你")
     assert messages[2].endswith("撤回了一条消息")
+    assert messages[3].endswith(f": {follow_up}")
+    assert messages[4].endswith("<- 你: Lunia 已发送")
+    assert ("(10)" if is_group else "[私聊 | 2]") in messages[4]
 
 
 def test_runtime_releases_resources_after_adapter_start_fails(

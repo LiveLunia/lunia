@@ -1,5 +1,6 @@
 import copy
 import logging
+import os
 from pathlib import Path
 
 
@@ -47,14 +48,21 @@ def setup_logging() -> None:
     if logger.handlers:
         return
 
+    debug = os.getenv("LUNIA_DEBUG") == "1"
+    logging.getLogger("lunia.llm.protocols.openai").setLevel(
+        logging.DEBUG if debug else logging.INFO
+    )
     console = logging.StreamHandler()
-    console.setLevel(logging.INFO)
+    console.setLevel(logging.DEBUG if debug else logging.INFO)
     console_formatter = LuniaFormatter(
         fmt="%(levelname)s %(asctime)s.%(msecs)03d [%(name)s] %(message)s",
         datefmt="%H:%M:%S",
     )
     console.setFormatter(console_formatter)
     logger.addHandler(console)
+
+    if os.getenv("LUNIA_FILE_LOG") == "0":
+        return
 
     log_dir = Path("logs")
     log_dir.mkdir(parents=True, exist_ok=True)

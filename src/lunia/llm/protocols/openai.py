@@ -1,3 +1,7 @@
+import json
+import logging
+from time import perf_counter
+
 from openai import AsyncOpenAI
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -6,11 +10,14 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 
+from lunia.core.logging import get_logger
 from lunia.llm.types import (
     LLMResponse,
     Message,
     Usage,
 )
+
+logger = get_logger(__name__)
 
 
 def to_openai_messages(
@@ -66,9 +73,18 @@ class OpenAICompatibleClient:
         messages: list[Message],
         max_tokens: int | None = None,
     ) -> LLMResponse:
+        payload = to_openai_messages(messages)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "LLM 请求 model=%s max_tokens=%s\n%s",
+                model,
+                max_tokens,
+                json.dumps(payload, ensure_ascii=False, indent=2),
+            )
+        started = perf_counter()
         response = await self._client.chat.completions.create(
             model=model,
-            messages=to_openai_messages(messages),
+            messages=payload,
             max_tokens=max_tokens,
         )
 
@@ -88,6 +104,14 @@ class OpenAICompatibleClient:
                 total_tokens=response.usage.total_tokens,
             )
 
+        logger.info(
+            "LLM 请求 model=%s response_model=%s usage=%s elapsed=%.3fs",
+            model,
+            response.model,
+            usage,
+            perf_counter() - started,
+        )
+        logger.debug("LLM 响应\n%s", content)
         return LLMResponse(
             content=content,
             model=response.model,

@@ -158,9 +158,11 @@ def test_close_finishes_before_propagating_cancellation(
 )
 def test_chat_completions_request_and_error_propagation(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     outcome: str,
     error_type: type[BaseException] | None,
 ) -> None:
+    caplog.set_level("DEBUG", logger="lunia.llm.protocols.openai")
     requests: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -225,6 +227,17 @@ def test_chat_completions_request_and_error_propagation(
     asyncio.run(scenario())
 
     (request,) = requests
+    logs = [r for r in caplog.records if r.name == "lunia.llm.protocols.openai"]
+    assert "test-key" not in "".join(r.getMessage() for r in logs)
+    assert logs[0].levelname == "DEBUG"
+    header, payload = logs[0].getMessage().split("\n", 1)
+    assert "model=deepseek-flash max_tokens=128" in header
+    assert json.loads(payload) == [{"role": "user", "content": "你好"}]
+    if outcome == "success":
+        assert logs[1].levelname == "INFO"
+        assert "usage=None elapsed=" in logs[1].getMessage()
+        assert logs[2].levelname == "DEBUG"
+        assert logs[2].getMessage() == "LLM 响应\n离线回复"
     assert request.url.path == "/chat/completions"
     assert json.loads(request.content) == {
         "model": "deepseek-flash",
