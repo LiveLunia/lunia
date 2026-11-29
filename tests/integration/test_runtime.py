@@ -10,7 +10,9 @@ from lunia.core.events.models import ConversationType
 from lunia.core.runtime import Runtime
 from lunia.harness.session import SessionKey
 from lunia.llm import LLMRequest, LLMResponse, Message
+from lunia.llm.models import TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
+from lunia.resources.models import BytesSource
 
 
 @pytest.mark.parametrize("conversation_type", ["group", "private"])
@@ -24,16 +26,19 @@ def test_napcat_events_reach_runtime_consumers(
     is_group = conversation_type == "group"
     text = "Hello Lunia" if is_group else "Hello from private chat"
     follow_up = "Lunia, remember me?"
+    first_reply_parts = (TextPart("离线模型"), TextPart("回复"))
     first_reply = "离线模型回复"
     second_reply = "离线模型再次回复"
+    first_assistant = Message(role="assistant", content=first_reply_parts)
+    second_assistant = Message(role="assistant", content=(TextPart(second_reply),))
     main_url = "ws://127.0.0.1:3799"
     source_url = "ws://secondary.invalid"
 
     async def scenario() -> None:
         complete = AsyncMock(
             side_effect=[
-                LLMResponse(content=first_reply, model="deepseek-flash"),
-                LLMResponse(content=second_reply, model="deepseek-flash"),
+                LLMResponse(message=first_assistant, model="deepseek-flash"),
+                LLMResponse(message=second_assistant, model="deepseek-flash"),
             ]
         )
         monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
@@ -111,21 +116,25 @@ def test_napcat_events_reach_runtime_consumers(
         with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
-        system = Message(role="system", content="你是小鸽子，一个自然可爱的虚拟角色。")
+        system = Message(
+            role="system", content=(TextPart("你是小鸽子，一个自然可爱的虚拟角色。"),)
+        )
         first_turn = [
-            Message(role="user", content=text),
-            Message(role="assistant", content=first_reply),
+            Message(role="user", content=(TextPart(text),)),
+            first_assistant,
         ]
-        second_user = Message(role="user", content=follow_up)
+        second_user = Message(role="user", content=(TextPart(follow_up),))
         assert [call.kwargs for call in complete.await_args_list] == [
             {
                 "model": "deepseek-flash",
                 "max_tokens": None,
+                "tools": (),
                 "messages": [system, first_turn[0]],
             },
             {
                 "model": "deepseek-flash",
                 "max_tokens": None,
+                "tools": (),
                 "messages": [system, *first_turn, second_user],
             },
         ]
@@ -134,7 +143,7 @@ def test_napcat_events_reach_runtime_consumers(
         assert runtime.session_store.get_or_create(key).messages == [
             *first_turn,
             second_user,
-            Message(role="assistant", content=second_reply),
+            second_assistant,
         ]
         send_target = {"group_id": "10"} if is_group else {"user_id": "2"}
         assert [call for call in api_calls if call[1] == "send_msg"] == [
@@ -180,27 +189,41 @@ def test_napcat_events_reach_runtime_consumers(
     assert messages[2].endswith("撤回了一条消息")
     assert messages[3].endswith(f": {follow_up}")
     assert messages[4].endswith("<- 你: Lunia 已发送")
-    assert ("(10)" if is_group else "[私聊 | 2]") in messages[4]
+    assert messages[4].startswith("[群聊 | (10)" if is_group else "[私聊] <- ")
 
 
-def test_runtime_releases_resources_after_adapter_start_fails(
+@pytest.mark.parametrize("start_fails", [False, True])
+def test_runtime_releases_owned_resources(
     monkeypatch: pytest.MonkeyPatch,
+    start_fails: bool,
 ) -> None:
     async def scenario() -> None:
         runtime = Runtime(
             napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
         )
-        monkeypatch.setattr(
-            runtime.adapter,
-            "start",
-            AsyncMock(side_effect=RuntimeError("连接任务启动失败")),
-        )
-        with pytest.raises(RuntimeError, match="连接任务启动失败"):
-            await asyncio.wait_for(runtime.run(), timeout=1)
+        resource = runtime.resources.register(BytesSource(b"offline"))
+        monkeypatch.setattr(NapCatClient, "run", AsyncMock())
+        try:
+            if start_fails:
+                monkeypatch.setattr(
+                    runtime.adapter,
+                    "start",
+                    AsyncMock(side_effect=RuntimeError("连接任务启动失败")),
+                )
+                with pytest.raises(RuntimeError, match="连接任务启动失败"):
+                    await asyncio.wait_for(runtime.run(), timeout=1)
+            else:
+                await asyncio.wait_for(runtime.run(), timeout=1)
 
-        with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
-            await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
-        assert asyncio.all_tasks() == {asyncio.current_task()}
+            with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
+                await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
+            assert asyncio.all_tasks() == {asyncio.current_task()}
+            with pytest.raises(RuntimeError, match="ResourceStore is closed"):
+                await runtime.resources.read(resource.id)
+            with pytest.raises(KeyError):
+                runtime.resources.get(resource.id)
+        finally:
+            await runtime.resources.close()
 
     asyncio.run(scenario())
 
@@ -222,6 +245,9 @@ def test_runtime_drains_replies_before_closing_connection(
         steps: list[str] = []
         stop_bus = runtime.bus.stop
         close_llm = runtime.llm.close
+        close_resources = runtime.resources.close
+        image_data = b"pending image"
+        resource = runtime.resources.register(BytesSource(image_data))
 
         async def keep_connection(_client: NapCatClient) -> None:
             connected.set()
@@ -233,7 +259,11 @@ def test_runtime_drains_replies_before_closing_connection(
         async def complete(**_kwargs: object) -> LLMResponse:
             generating.set()
             await release_reply.wait()
-            return LLMResponse(content="排空期间回复", model="deepseek-flash")
+            assert await runtime.resources.read(resource.id) == image_data
+            return LLMResponse(
+                message=Message(role="assistant", content=(TextPart("排空期间回复"),)),
+                model="deepseek-flash",
+            )
 
         async def call_api(
             _client: NapCatClient,
@@ -257,12 +287,17 @@ def test_runtime_drains_replies_before_closing_connection(
             await close_llm()
             steps.append("LLM closed")
 
+        async def finish_resources() -> None:
+            await close_resources()
+            steps.append("resources closed")
+
         monkeypatch.setattr(NapCatClient, "run", keep_connection)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
         model = AsyncMock(side_effect=complete)
         monkeypatch.setattr(OpenAICompatibleClient, "complete", model)
         monkeypatch.setattr(runtime.bus, "stop", finish_bus)
         monkeypatch.setattr(runtime.llm, "close", finish_llm)
+        monkeypatch.setattr(runtime.resources, "close", finish_resources)
         event = {
             "post_type": "message",
             "self_id": 1,
@@ -286,7 +321,12 @@ def test_runtime_drains_replies_before_closing_connection(
                 with pytest.raises(asyncio.CancelledError):
                     await task
 
-            assert steps == ["reply sent", "NapCat closed", "LLM closed"]
+            assert steps == [
+                "reply sent",
+                "NapCat closed",
+                "LLM closed",
+                "resources closed",
+            ]
             model.assert_awaited_once()
             assert asyncio.all_tasks() == {asyncio.current_task()}
         finally:
@@ -296,6 +336,7 @@ def test_runtime_drains_replies_before_closing_connection(
             await asyncio.gather(task, return_exceptions=True)
             if "LLM closed" not in steps:
                 await close_llm()
+            await close_resources()
 
     asyncio.run(scenario())
 

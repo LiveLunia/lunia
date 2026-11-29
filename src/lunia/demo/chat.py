@@ -3,8 +3,9 @@ from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import EventEnvelope, MessageEvent, TextSegment
 from lunia.core.logging import get_logger
-from lunia.harness.conversation import ConversationHarness
+from lunia.harness.conversation import ConvService
 from lunia.harness.session import SessionKey
+from lunia.llm.models import Message, TextPart, to_text
 
 logger = get_logger(__name__)
 
@@ -14,7 +15,7 @@ class ChatDemo:
 
     def __init__(
         self,
-        harness: ConversationHarness,
+        harness: ConvService,
         actions: ActionRouter,
         test_qq: str,
     ) -> None:
@@ -61,13 +62,14 @@ class ChatDemo:
         )
 
         try:
-            response = await self._harness.chat(key, text)
+            message = Message(role="user", content=(TextPart(text),))
+            response = await self._harness.chat(key, message)
 
             action = SendMessage(
                 adapter_id=envelope.adapter_id,
                 conversation_type=event.conversation_type,
                 conversation_id=event.conversation_id,
-                content=response.content,
+                content=to_text(response.message),
             )
 
             await self._actions.execute(action)

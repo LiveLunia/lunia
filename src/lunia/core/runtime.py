@@ -14,13 +14,14 @@ from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
-from lunia.harness.conversation import ConversationHarness
+from lunia.harness.conversation import ConvService
 from lunia.harness.engine import HarnessEngine
 from lunia.harness.session import SessionStore
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
+from lunia.resources.store import ResourceStore
 
 logger = get_logger(__name__)
 
@@ -51,6 +52,9 @@ class Runtime:
             self.conver_cache,
         )
 
+        # 创建资源管理器
+        self.resources = ResourceStore()
+
         # 实例能力由行动路由和聊天日志共用。
         providers_by_adapter: dict[str, AdapterProviders] = {}
         self.action_router = ActionRouter(providers_by_adapter)
@@ -70,6 +74,7 @@ class Runtime:
                     model_id="deepseek-flash",
                 ),
             },
+            resources=self.resources,
         )
 
         # 创建 Harness
@@ -77,7 +82,7 @@ class Runtime:
 
         self.harness_engine = HarnessEngine(self.llm)
 
-        self.harness = ConversationHarness(
+        self.harness = ConvService(
             engine=self.harness_engine,
             store=self.session_store,
             system_prompt="你是小鸽子，一个自然可爱的虚拟角色。",
@@ -139,6 +144,7 @@ class Runtime:
     async def _shutdown(self) -> None:
         # 按注册的逆序清理，任一阶段失败时仍会执行剩余步骤。
         async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(self.resources.close)
             cleanup.push_async_callback(self.llm.close)
             cleanup.push_async_callback(self.adapter.stop)
             cleanup.push_async_callback(self.message_consumer.stop)

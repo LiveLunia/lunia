@@ -2,7 +2,7 @@ import asyncio
 from dataclasses import dataclass, field
 
 from lunia.core.events.models import ConversationType
-from lunia.llm.types import Message
+from lunia.llm.models import Message
 
 
 @dataclass(frozen=True, slots=True)

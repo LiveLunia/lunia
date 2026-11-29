@@ -1,10 +1,10 @@
-from lunia.llm.types import LLMRequest, LLMResponse, Message
+from lunia.llm.models import LLMRequest, LLMResponse, Message, TextPart
 
 from .engine import HarnessEngine
 from .session import SessionKey, SessionStore
 
 
-class ConversationHarness:
+class ConvService:
     def __init__(
         self,
         engine: HarnessEngine,
@@ -25,24 +25,24 @@ class ConversationHarness:
     async def chat(
         self,
         key: SessionKey,
-        content: str,
+        message: Message,
         model: str = "chat",
     ) -> LLMResponse:
         session = self._store.get_or_create(key)
         max_messages = self._max_turns * 2
 
         async with session.lock:
-            system = Message(role="system", content=self._system_prompt)
-            user = Message(role="user", content=content)
-            messages = [system, *session.messages, user]
+            system = Message(role="system", content=(TextPart(self._system_prompt),))
+            if message.role != "user":
+                raise ValueError("Expected a user message")
+            messages = [system, *session.messages, message]
 
             request = LLMRequest(
                 model=model,
                 messages=messages,
             )
             response = await self._engine.run(request)
-            assistant = Message(role="assistant", content=response.content)
-            session.messages.extend([user, assistant])
+            session.messages.extend([message, response.message])
 
             if len(session.messages) > max_messages:
                 session.messages = session.messages[-max_messages:]

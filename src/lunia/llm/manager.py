@@ -1,8 +1,9 @@
 import asyncio
 
 from lunia.llm.config import ModelConfig, ProviderConfig
+from lunia.llm.models import LLMRequest, LLMResponse
 from lunia.llm.protocols.openai import OpenAICompatibleClient
-from lunia.llm.types import LLMRequest, LLMResponse
+from lunia.resources.store import ResourceStore
 
 
 class LLMManager:
@@ -12,12 +13,14 @@ class LLMManager:
         self,
         providers: dict[str, ProviderConfig],
         models: dict[str, ModelConfig],
+        resources: ResourceStore,
     ) -> None:
         self._models = models.copy()
         self._clients = {
             name: OpenAICompatibleClient(
                 base_url=config.base_url,
                 api_key=config.api_key,
+                resources=resources,
             )
             for name, config in providers.items()
         }
@@ -42,6 +45,7 @@ class LLMManager:
             model=config.model_id,
             messages=request.messages,
             max_tokens=request.max_tokens,
+            tools=request.tools,
         )
 
     async def close(self) -> None:

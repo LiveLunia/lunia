@@ -1,0 +1,217 @@
+import asyncio
+import base64
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, call
+
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+
+from lunia.llm.models import FilePart, ImagePart, Message, TextPart, ToolCall
+from lunia.llm.protocols.openai import OpenAICompatibleClient, to_openai_messages
+from lunia.resources.models import BytesSource, FileSource, URLSource
+from lunia.resources.store import ResourceStore
+
+LOGGER = "lunia.llm.protocols.openai"
+
+
+def test_multimodal_request_preserves_payload_and_limits_debug_preview(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    caplog.set_level("DEBUG", logger=LOGGER)
+    path = tmp_path / "local image.png"
+    path.write_bytes(b"local image")
+    data = bytes(range(96))
+    encoded = base64.b64encode(data).decode("ascii")
+    url = "https://images.invalid/remote.webp?size=410"
+    key = "offline-secret"
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "offline",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "vision-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": " 图片回复\n"},
+                    },
+                ],
+            },
+        )
+
+    async def scenario() -> tuple[str, str, str]:
+        resources = ResourceStore()
+        try:
+            remote = resources.register(URLSource(url), mime_type="image/webp")
+            local = resources.register(FileSource(path), mime_type="image/png")
+            memory = resources.register(BytesSource(data), mime_type="image/jpeg")
+            original_read = resources.read
+
+            async def read_image(resource_id: str) -> bytes:
+                assert resource_id in (local.id, memory.id), "Unexpected resource read"
+                return await original_read(resource_id)
+
+            read = AsyncMock(side_effect=read_image)
+            monkeypatch.setattr(resources, "read", read)
+            sdk = AsyncOpenAI(
+                base_url="https://model.invalid",
+                api_key=key,
+                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+            )
+            monkeypatch.setattr(
+                "lunia.llm.protocols.openai.AsyncOpenAI", Mock(return_value=sdk)
+            )
+            client = OpenAICompatibleClient("https://model.invalid", key, resources)
+            try:
+                response = await client.complete(
+                    "vision-model",
+                    [
+                        Message(
+                            "user",
+                            (
+                                TextPart("第一张"),
+                                ImagePart(remote.id),
+                                TextPart("然后比较\n"),
+                                ImagePart(local.id),
+                                ImagePart(memory.id),
+                                TextPart("最后总结"),
+                            ),
+                        )
+                    ],
+                )
+                assert response.message == Message(
+                    "assistant", (TextPart(" 图片回复\n"),)
+                )
+                assert read.await_args_list == [call(local.id), call(memory.id)]
+            finally:
+                await client.close()
+            return remote.id, local.id, memory.id
+        finally:
+            await resources.close()
+
+    remote_id, local_id, memory_id = asyncio.run(scenario())
+    (request,) = requests
+    assert request.headers["Authorization"] == f"Bearer {key}"
+    local_data_url = "data:image/png;base64,bG9jYWwgaW1hZ2U="
+    expected_parts = [
+        {"type": "text", "text": "第一张"},
+        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "text", "text": "然后比较\n"},
+        {"type": "image_url", "image_url": {"url": local_data_url}},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
+        },
+        {"type": "text", "text": "最后总结"},
+    ]
+    assert json.loads(request.content)["messages"] == [
+        {"role": "user", "content": expected_parts}
+    ]
+
+    logs = [record.getMessage() for record in caplog.records if record.name == LOGGER]
+    for resource_id, source, location, mime_type in (
+        (remote_id, "URLSource", url, "image/webp"),
+        (local_id, "FileSource", str(path), "image/png"),
+        (memory_id, "BytesSource", None, "image/jpeg"),
+    ):
+        assert (
+            f"LLM 图片 resource_id={resource_id} source={source} "
+            f"location={location!r} mime_type={mime_type!r}"
+        ) in logs
+
+    (request_log,) = [
+        entry for entry in logs if entry.startswith("LLM 请求 model=") and "\n" in entry
+    ]
+    debug_url = f"data:image/jpeg;base64,{encoded[:64]}… [已截断，原始 Base64 长度={len(encoded)}]"
+    expected_parts[4] = {"type": "image_url", "image_url": {"url": debug_url}}
+    assert json.loads(request_log.split("\n", 1)[1]) == [
+        {"role": "user", "content": expected_parts}
+    ]
+    assert "LLM 响应\n 图片回复\n" in logs
+    assert all(encoded[:65] not in entry for entry in logs)
+    assert all(
+        key not in entry and "authorization" not in entry.lower() for entry in logs
+    )
+
+
+@pytest.mark.parametrize(
+    "mime_type",
+    [
+        None,
+        "text/plain",
+        "image/",
+        "image/ ",
+        "image/;name=test",
+        "image/*",
+        "image/not valid",
+    ],
+)
+def test_local_image_requires_valid_mime_type(mime_type: str | None) -> None:
+    async def scenario() -> None:
+        resources = ResourceStore()
+        try:
+            resource = resources.register(BytesSource(b"image"), mime_type=mime_type)
+            with pytest.raises(ValueError, match="valid image MIME type"):
+                await to_openai_messages(
+                    [Message("user", (ImagePart(resource.id),))],
+                    resources,
+                )
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        Message(
+            "user",
+            (ImagePart("res_offline"),),
+            tool_calls=(ToolCall("call_1", "example", "{}"),),
+        ),
+        Message("user", (ImagePart("res_offline"),), tool_call_id="call_1"),
+    ],
+    ids=["tool-calls", "tool-call-id"],
+)
+def test_multimodal_user_message_rejects_tool_metadata(message: Message) -> None:
+    resources = Mock(spec=ResourceStore)
+
+    async def scenario() -> None:
+        with pytest.raises(ValueError, match="不支持工具调用"):
+            await to_openai_messages([message], resources)
+
+    asyncio.run(scenario())
+    resources.get.assert_not_called()
+    resources.read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("part", "error"),
+    [
+        (ImagePart("res_missing"), KeyError),
+        (FilePart("res_missing"), NotImplementedError),
+    ],
+)
+def test_unavailable_content_is_rejected(
+    part: ImagePart | FilePart, error: type[Exception]
+) -> None:
+    async def scenario() -> None:
+        resources = ResourceStore()
+        try:
+            with pytest.raises(error, match="res_missing|file input is not supported"):
+                await to_openai_messages([Message("user", (part,))], resources)
+        finally:
+            await resources.close()
+
+    asyncio.run(scenario())

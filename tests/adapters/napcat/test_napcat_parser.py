@@ -271,7 +271,7 @@ def test_parse_embedded_json_as_read_only_snapshot(segment_type: str) -> None:
     fields["items"] = []
     assert frozen_entries == ({"text": "原始内容"},)
     with pytest.raises(TypeError):
-        setitem(segment.data, "items", ())
+        setitem(segment.data, "items", ())  # pyright: ignore[reportCallIssue, reportArgumentType]
     with pytest.raises(TypeError):
         setitem(frozen_entry, "text", "修改后")
 

@@ -4,6 +4,7 @@ import pytest
 
 from lunia.harness.session import SessionKey, SessionStore
 from lunia.llm import Message
+from lunia.llm.models import TextPart
 
 
 def test_session_key_equality_and_hash() -> None:
@@ -22,7 +23,7 @@ def test_store_creates_and_reuses_session() -> None:
 
     assert session.messages == []
     assert not session.lock.locked()
-    message = Message(role="user", content="hello")
+    message = Message(role="user", content=(TextPart("hello"),))
     session.messages.append(message)
 
     reused = store.get_or_create(replace(key))
@@ -48,5 +49,7 @@ def test_sessions_are_isolated_by_each_key_field(other_key: SessionKey) -> None:
     assert first is not second
     assert first.messages is not second.messages
     assert first.lock is not second.lock
-    first.messages.append(Message(role="user", content="only in the first session"))
+    first.messages.append(
+        Message(role="user", content=(TextPart("only in the first session"),))
+    )
     assert second.messages == []
