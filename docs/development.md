@@ -2,7 +2,7 @@
 
 ## 环境与命令
 
-项目使用 Python 3.13 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。运行依赖为 `websockets` 和 `openai`，开发依赖包含 `pytest` 和 `ruff`。
+项目使用 Python 3.13 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。运行依赖为 `httpx`、`openai` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`。
 
 在普通本机 PowerShell 中安装锁定依赖并验证入口：
 
@@ -12,7 +12,7 @@ uv run python --version
 uv run lunia
 ```
 
-`uv sync` 默认安装 `dev` 依赖组。`uv run lunia` 和 `uv run python -m lunia` 都会走到初始化占位入口，只打印提示并退出；运行 QQ + LLM 对话演示请使用：
+`uv sync` 默认安装 `dev` 依赖组。`uv run lunia` 和 `uv run python -m lunia` 都会走到初始化占位入口，只打印提示并退出；运行 QQ + Harness 多轮对话演示请使用：
 
 ```powershell
 uv run python -m lunia.core.runtime
@@ -20,27 +20,43 @@ uv run python -m lunia.core.runtime
 
 启动前需要本机运行已登录的 NapCat，开启 WebSocket 服务并将消息上报格式设为消息段数组，同时在当前终端设置 `NAPCAT_TOKEN`、`DEEPSEEK_API_KEY` 和 `TEST_QQ`。输入示例见 [README 快速开始](../README.md#环境要求与快速开始)。
 
-## 当前配置行为
+## 当前配置行为与调试日志
 
 | 配置或入口 | 实际行为 |
 | --- | --- |
 | `NAPCAT_TOKEN` | Runtime 和所有手动 NapCat 联调脚本从进程环境变量读取 |
-| `DEEPSEEK_API_KEY` | Runtime 启动入口从进程环境变量读取，传给 LLM 配置 |
+| `DEEPSEEK_API_KEY` | Runtime 启动入口和 `tests.manual.harness_chat` 从进程环境变量读取 |
 | `TEST_QQ` | Runtime 启动入口从进程环境变量读取，作为 `ChatDemo` 的私聊白名单 |
+| `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL` | `tests.manual.vision_chat` 从进程环境变量读取，用于配置视觉模型的 OpenAI 兼容端点、密钥与模型 ID |
+| `LUNIA_FILE_LOG` | 默认启用并写入 `logs/lunia.log`（`DEBUG` 级）；仅当显式设为 `0` 时关闭文件日志 |
+| `LUNIA_DEBUG` | 默认关闭；设为 `1` 时控制台输出提升为 `DEBUG` 级，同时将 `lunia.llm.protocols.openai` 提升至 `DEBUG` 级以输出完整 LLM 请求/响应与图片元信息（启用文件日志时也会写入 `logs/lunia.log`） |
 | Runtime 的 WebSocket 地址 | 固定为 `ws://127.0.0.1:3799`，不读取 `NAPCAT_URL` |
-| Runtime 的 LLM 配置 | 固定注册 `deepseek` Provider（`https://api.deepseek.com`）和 `chat` 别名（当前代码写为 `model_id="deepseek-flash"`） |
+| Runtime 的 LLM 与 Harness 配置 | 固定注册 `deepseek` Provider（`https://api.deepseek.com`）、`chat` 别名（`model_id="deepseek-flash"`）、默认系统提示词与 `max_turns=20` 的 `ConvService` |
 | `tests.manual.napcat_cli` 的 `NAPCAT_URL` | 支持通过环境变量覆盖，默认 `ws://127.0.0.1:3799` |
-| 其余手动联调脚本地址 | 固定为 `ws://127.0.0.1:3799`（仅需要 `NAPCAT_TOKEN`） |
-| `.env` / `.env.example` | 代码里没有自动加载 `.env` 的逻辑；示例文件暂未列出配置项 |
-| VS Code 终端 | `.vscode/settings.json` 启用了 `python.terminal.useEnvFile`，仅对 VS Code 集成终端有效，普通 PowerShell 仍需手动设置环境变量 |
+| 其余手动 NapCat 联调脚本地址 | 固定为 `ws://127.0.0.1:3799`（仅需要 `NAPCAT_TOKEN`） |
+| `.env` / `.env.example` | `.env.example` 已列出 `LUNIA_FILE_LOG` 与 `LUNIA_DEBUG` 说明；程序本身不自动加载 `.env`，普通 PowerShell 需显式设置环境变量 |
+| VS Code 终端 | `.vscode/settings.json` 启用了 `python.terminal.useEnvFile`，仅对 VS Code 集成终端有效 |
+
+### 调试日志能力
+
+日志配置位于 [`core/logging.py`](../src/lunia/core/logging.py)，OpenAI 协议日志位于 [`llm/protocols/openai.py`](../src/lunia/llm/protocols/openai.py)：
+
+- **常规模式（未设 `LUNIA_DEBUG=1`）**：控制台输出 `INFO` 及以上日志，`logs/lunia.log` 记录其他模块的 `DEBUG` 日志（例如 NapCat 解析结果），但 `lunia.llm.protocols.openai` 固定为 `INFO` 级——只记录模型名、实际响应模型、`Usage` 与耗时，不输出完整提示词和响应正文。
+- **调试模式（`LUNIA_DEBUG=1`）**：控制台与日志文件（未设 `LUNIA_FILE_LOG=0` 时）均输出：
+  - 每张图片资源的 `resource_id`、`source` 类型、`location`（URL 或本地路径）与 `mime_type`。
+  - 格式化后的 Chat Completions 请求消息数组；其中超过 64 字符的 `data:...;base64,...` 会自动截断为 `… [已截断，原始 Base64 长度=N]`，避免终端和日志文件被巨型 Base64 刷屏。
+  - 模型原始文本响应。
+  - 日志过程绝不记录 API Key 或 `Authorization` 请求头。
+
+### Runtime 运行与退出行为
 
 运行 `lunia.core.runtime` 后：
 
 - 所有聊天事件由 `log_chat_event` 补全名称后输出到终端和 `logs/lunia.log`。
-- `ChatDemo` 响应群聊中包含 `lunia`（不区分大小写）的文本，以及私聊中来自 `TEST_QQ` 的文本，发起单轮 LLM 补全并通过 `ActionRouter` 回复（演示使用模型默认输出上限；若显式传入 `LLMRequest.max_tokens` 会透传给接口）。
+- `ChatDemo` 响应群聊中包含 `lunia`（不区分大小写）的文本，以及私聊中来自 `TEST_QQ` 的文本，按 `(adapter_id, conversation_type, conversation_id)` 经 `ConvService` 进行多轮文本对话并通过 `ActionRouter` 回复（当前仅提取 `TextSegment`，NapCat 图片资源尚未接入）。
 - 收到其他用户戳一戳时，`reply_to_poke` 通过 `ActionRouter` 发回一个戳一戳。
 
-按 `Ctrl+C` 停止。Runtime 会先停收新上报，排空总线与消费者邮箱（如果队列里还有在途回复，会等模型请求完成），再关闭 NapCat 连接和 LLM 客户端。
+按 `Ctrl+C` 停止。`Runtime` 会通过 `AsyncExitStack` 按依赖逆序清理：先停收新上报，排空总线与三路消费者邮箱（等待在途模型请求完成并发送），再依次关闭 NapCat 连接、`LLMManager` 客户端与 `ResourceStore`。
 
 ## API 调用组织
 
@@ -75,32 +91,47 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例并跳过 `tests/manual/`；异步测试由同步测试函数通过 `asyncio.run()` 驱动，所有离线测试均使用替身，不需要真实 NapCat 或 LLM 环境变量。
+Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例（当前共 314 个离线用例）并跳过 `tests/manual/`；异步测试由同步测试函数通过 `asyncio.run()` 驱动，所有离线测试均使用替身，不需要真实 NapCat 或 LLM 环境变量。
 
-| 目录 | 覆盖范围 |
+| 目录 / 文件 | 覆盖范围 |
 | --- | --- |
-| `tests/adapters/napcat/` | 108 个分类 API 的路由、参数和返回值，API 控制台交互，Parser、Provider 与平台异常转换 |
+| `tests/adapters/napcat/` | 108 个分类 API 的路由、参数和返回值，API 控制台交互，Parser（含 `message_sent`）、Provider 与平台异常转换 |
 | `tests/core/actions/` | 按实例路由、Executor 能力匹配与异常传递 |
 | `tests/core/events/` | Envelope 投递、FIFO、容量限制、分发隔离与关闭行为 |
-| `tests/llm/` | 客户端复用与关闭、模型路由、请求参数与异常传播 |
+| `tests/core/test_logging.py` | `LUNIA_FILE_LOG` 与 `LUNIA_DEBUG` 组合下的控制台与文件日志输出行为 |
+| `tests/harness/` | `SessionKey` 隔离、`SessionStore` 懒创建、`ConvService` 多轮历史拼接、整轮裁剪、失败/取消不污染历史、同会话加锁串行与跨会话并发 |
+| `tests/llm/` | `LLMManager` 客户端复用与幂等关闭、模型路由、异常传播、OpenAI 多模态图片转换（`URLSource` 直传与 `FileSource`/`BytesSource` Base64）、MIME 校验、不支持的 Tool/File 请求前置拒绝与调试日志 Base64 截断 |
+| `tests/resources/` | `ResourceStore` 轻量登记、参数校验、条目/体积/内存上限、`URLSource` 流式下载与双层超时/禁重定向、并发信号量与取消释放、幂等关闭及排队复检 |
 | `tests/resolvers/` | 名称补全、缓存回退与事件副本 |
-| `tests/integration/` | 群聊和私聊的完整离线回复链路，以及 Runtime 的排空与关闭顺序 |
-| `tests/manual/` | 需要显式运行的真实 NapCat 联调脚本 |
+| `tests/integration/` | 群聊和私聊的多轮离线回复链路（含 `message_sent`），以及 `Runtime` 的排空顺序与 `LLMManager`/`ResourceStore` 释放保证 |
+| `tests/manual/` | 需要显式运行的真实 NapCat、Harness 多轮对话与视觉模型联调脚本 |
 
-可以按目录单独跑某块测试，例如 `uv run pytest tests/adapters/napcat`。
+可以按目录单独跑某块测试，例如 `uv run pytest tests/harness tests/resources tests/llm`。
 
-### 手动联调入口
+## 手动联调入口
 
-手动联调脚本会连接真实 NapCat，运行前在终端设置 `NAPCAT_TOKEN`；运行 `lunia.core.runtime` 还需要 `DEEPSEEK_API_KEY` 和 `TEST_QQ`。
+手动联调脚本位于 `tests/manual/`，需显式通过 `python -m` 运行。NapCat 相关脚本需要设置 `NAPCAT_TOKEN`；终端多轮对话脚本不需要 NapCat。
 
-| 命令 | 用途 |
-| --- | --- |
-| `uv run python -m tests.manual.napcat_connection` | 建立连接后调用 `get_login_info`，顺便测试各等级日志输出 |
-| `uv run python -m tests.manual.napcat_events` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收上报，在 `logs/lunia.log` 的 `DEBUG` 日志中查看解析结果 |
-| `uv run python -m tests.manual.chat_ui` | 用同步回调直接将原始聊天事件格式化输出到终端（不经过缓存和名称补查） |
-| `uv run python -m tests.manual.napcat_cli` | 交互式调用 `NapCatAPI` 的 103 个公开异步方法（不包含 5 个以下划线开头的协议方法），支持 `list`、`help`、`exit` |
-| `uv run python -m lunia.core.runtime` | 联调 QQ → DeepSeek → QQ 的完整对话链路 |
+| 命令 | 所需环境变量 | 用途 |
+| --- | --- | --- |
+| `uv run python -m tests.manual.napcat_connection` | `NAPCAT_TOKEN` | 建立连接后调用 `get_login_info`，顺便测试各等级日志输出 |
+| `uv run python -m tests.manual.napcat_events` | `NAPCAT_TOKEN` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收上报，在 `logs/lunia.log` 的 `DEBUG` 日志中查看解析结果 |
+| `uv run python -m tests.manual.chat_ui` | `NAPCAT_TOKEN` | 用同步回调直接将原始聊天事件格式化输出到终端（不经过缓存和名称补查） |
+| `uv run python -m tests.manual.napcat_cli` | `NAPCAT_TOKEN`（可选 `NAPCAT_URL`） | 交互式调用 `NapCatAPI` 的 103 个公开异步方法（不包含 5 个以下划线开头的协议方法），支持 `list`、`help`、`exit` |
+| `uv run python -m tests.manual.harness_chat` | `DEEPSEEK_API_KEY` | 终端多轮纯文本联调，直接验证 `ConvService` + `HarnessEngine` + `SessionStore` + `LLMManager` + `ResourceStore`（`max_turns=10`，输入 `/exit` 退出） |
+| `uv run python -m tests.manual.vision_chat` | `VISION_BASE_URL`、`VISION_API_KEY`、`VISION_MODEL` | 终端多模态读图多轮联调，支持输入本地图片路径（`FileSource` + 自动推断 `image/*` MIME）或可信 HTTP(S) 图片 URL（`URLSource`），首轮附带 `ImagePart`，后续轮次继续文本追问（输入 `/exit` 退出） |
+| `uv run python -m lunia.core.runtime` | `NAPCAT_TOKEN`、`DEEPSEEK_API_KEY`、`TEST_QQ` | 联调 QQ → Harness 多轮文本对话 → QQ 的完整链路 |
 
 在 `napcat_cli` 中按 `分类.方法名` 调用接口，例如 `message.get_msg`、`group.get_group_info`、`user.get_stranger_info`。由于封装包含发消息、修改群资料等写操作，除内置只读列表外的接口在执行前都会弹出二次确认。
+
+### 当前真实多轮与视觉联调结果
+
+基于 2026-11-29 的真实端点联调记录（`LUNIA_DEBUG=1`）：
+
+- **真实多轮纯文本对话**：通过 OpenAI 兼容接口（`deepseek-flash`）完成连续多轮对话，确认 `ConvService` 正确携带上轮历史、`SessionStore` 维持上下文连贯，且 `Usage`（`input_tokens` / `output_tokens` / `total_tokens`）与耗时正常记录。
+- **真实视觉模型读图（本地 PNG，`FileSource`）**：通过 `vision_chat.py` 登记本地 PNG 文件并按需读取为 `data:image/png;base64,...`，首轮成功识别图片内容；第二轮进行文本纠错追问时，历史中的 `ImagePart` 被正确复用，模型结合原图完成修正；调试日志将约 4.3 MB 的 Base64 数据自动截断至 64 字符并打印原始长度。
+- **真实视觉模型读图（远程 WebP，`URLSource`）**：通过 `vision_chat.py` 登记远程 HTTPS WebP 图片（`mime_type=None`），协议层走 URL 直传路径（未在本地下载），首轮成功识别画面细节，第二轮文本交互正常衔接。
+
+> 注意：`vision_chat.py` 仅用于本机联调，当前 `ResourceStore` 尚未实现 SSRF IP/域名校验和本地路径白名单，联调时请只传入可信 URL 与本地图片路径。
 
 相关文档：[架构说明](architecture.md) · [事件说明](events.md) · [更新日志](../CHANGELOG.md)
