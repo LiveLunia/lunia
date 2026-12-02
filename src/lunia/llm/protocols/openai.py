@@ -4,14 +4,18 @@ import logging
 import re
 from time import perf_counter
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, omit
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionContentPartImageParam,
     ChatCompletionContentPartParam,
     ChatCompletionContentPartTextParam,
+    ChatCompletionFunctionToolParam,
+    ChatCompletionMessage,
+    ChatCompletionMessageFunctionToolCallParam,
     ChatCompletionMessageParam,
     ChatCompletionSystemMessageParam,
+    ChatCompletionToolMessageParam,
     ChatCompletionUserMessageParam,
 )
 
@@ -23,8 +27,10 @@ from lunia.llm.models import (
     LLMResponse,
     Message,
     TextPart,
+    ToolCall,
     ToolDefinition,
     Usage,
+    parts_to_text,
     to_text,
 )
 from lunia.resources.models import FileSource, URLSource
@@ -137,6 +143,46 @@ async def to_openai_parts(
     return result
 
 
+def to_openai_tools(
+    tools: tuple[ToolDefinition, ...],
+) -> list[ChatCompletionFunctionToolParam]:
+    result: list[ChatCompletionFunctionToolParam] = []
+
+    for tool in tools:
+        result.append(
+            ChatCompletionFunctionToolParam(
+                type="function",
+                function={
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                },
+            )
+        )
+
+    return result
+
+
+def to_openai_tool_calls(
+    calls: tuple[ToolCall, ...],
+) -> list[ChatCompletionMessageFunctionToolCallParam]:
+    result: list[ChatCompletionMessageFunctionToolCallParam] = []
+
+    for call in calls:
+        result.append(
+            ChatCompletionMessageFunctionToolCallParam(
+                id=call.id,
+                type="function",
+                function={
+                    "name": call.name,
+                    "arguments": call.arguments,
+                },
+            )
+        )
+
+    return result
+
+
 async def to_openai_messages(
     messages: list[Message],
     resources: ResourceStore,
@@ -166,16 +212,73 @@ async def to_openai_messages(
                     )
                 )
             case "assistant":
+                if message.tool_call_id is not None:
+                    raise ValueError("assistant 携带非法字段")
+
+                calls = message.tool_calls
+                content = parts_to_text(message.content)
+
+                assistant = ChatCompletionAssistantMessageParam(
+                    role="assistant",
+                    content=content if content else None,
+                )
+
+                if calls:
+                    assistant["tool_calls"] = to_openai_tool_calls(calls)
+
+                if not content.strip() and not calls:
+                    raise ValueError("assistant 消息没有有效内容")
+
+                result.append(assistant)
+
+            case "tool":
+                if not message.tool_call_id:
+                    raise ValueError("tool 未携带有效字段")
+                if message.tool_calls:
+                    raise ValueError("tool 携带非法字段")
+
                 result.append(
-                    ChatCompletionAssistantMessageParam(
-                        role="assistant",
-                        content=to_text(message),
+                    ChatCompletionToolMessageParam(
+                        role="tool",
+                        tool_call_id=message.tool_call_id,
+                        content=parts_to_text(message.content),
                     )
                 )
-            case "tool":
-                raise ValueError("OpenAI 纯文本请求不支持 tool 角色")
 
     return result
+
+
+def from_openai_message(
+    message: ChatCompletionMessage,
+) -> Message:
+    if message.function_call:
+        raise ValueError("拒绝旧版工具协议")
+
+    content = (
+        (TextPart(text=message.content),)
+        if message.content and message.content.strip()
+        else ()
+    )
+    calls: list[ToolCall] = []
+    for call in message.tool_calls or []:
+        if call.type != "function":
+            raise ValueError("携带非法字段")
+        calls.append(
+            ToolCall(
+                id=call.id,
+                name=call.function.name,
+                arguments=call.function.arguments,
+            )
+        )
+
+    if not calls and not content:
+        raise ValueError("response 没有有效内容")
+
+    return Message(
+        role="assistant",
+        content=tuple(content),
+        tool_calls=tuple(calls),
+    )
 
 
 class OpenAICompatibleClient:
@@ -202,36 +305,51 @@ class OpenAICompatibleClient:
         max_tokens: int | None = None,
         tools: tuple[ToolDefinition, ...] = (),
     ) -> LLMResponse:
-        if tools:
-            raise ValueError("OpenAI 纯文本请求不支持 tools")
         payload = await to_openai_messages(messages, self._resources)
+        tool_payload = to_openai_tools(tools) if tools else None
         if logger.isEnabledFor(logging.DEBUG):
+            preview: dict[str, object] = {"messages": _messages_for_log(payload)}
+            if tool_payload is not None:
+                preview["tools"] = tool_payload
             logger.debug(
                 "LLM 请求 model=%s max_tokens=%s\n%s",
                 model,
                 max_tokens,
-                json.dumps(_messages_for_log(payload), ensure_ascii=False, indent=2),
+                json.dumps(preview, ensure_ascii=False, indent=2),
             )
         started = perf_counter()
         response = await self._client.chat.completions.create(
             model=model,
             messages=payload,
             max_tokens=max_tokens,
+            tools=tool_payload if tool_payload is not None else omit,
         )
+        elapsed = perf_counter() - started
 
         if not response.choices:
+            logger.debug("LLM 响应 response_model=%s choices=[]", response.model)
             raise ValueError("LLM 未返回任何候选结果")
 
         choice = response.choices[0]
-        if (
-            choice.message.tool_calls
-            or choice.message.function_call is not None
-            or choice.finish_reason in ("tool_calls", "function_call")
-        ):
-            raise ValueError("OpenAI 纯文本响应不支持工具调用")
-        content = choice.message.content
-        if not content or not content.strip():
-            raise ValueError("LLM 未返回有效文本")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "LLM 响应 response_model=%s finish_reason=%s\n%s",
+                response.model,
+                choice.finish_reason,
+                json.dumps(
+                    choice.message.model_dump(
+                        include={"role", "content", "tool_calls", "function_call"},
+                        exclude_unset=True,
+                        warnings=False,
+                    ),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            )
+        if choice.finish_reason == "function_call":
+            raise ValueError("不支持旧版工具调用协议")
+
+        message = from_openai_message(choice.message)
 
         usage = None
         if response.usage is not None:
@@ -246,14 +364,10 @@ class OpenAICompatibleClient:
             model,
             response.model,
             usage,
-            perf_counter() - started,
+            elapsed,
         )
-        logger.debug("LLM 响应\n%s", content)
         return LLMResponse(
-            message=Message(
-                role="assistant",
-                content=(TextPart(content),),
-            ),
+            message=message,
             model=response.model,
             usage=usage,
             finish_reason=choice.finish_reason,

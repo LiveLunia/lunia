@@ -175,15 +175,24 @@ def test_close_finishes_before_propagating_cancellation(
 
 
 @pytest.mark.parametrize(
-    ("outcome", "error_type"),
+    ("outcome", "error_type", "error_message"),
     [
-        ("success", None),
-        ("network", APIConnectionError),
-        ("rejected", BadRequestError),
-        ("cancelled", asyncio.CancelledError),
-        ("tool_calls", ValueError),
-        ("function_call", ValueError),
-        ("tool_finish_reason", ValueError),
+        ("success", None, None),
+        ("network", APIConnectionError, None),
+        ("rejected", BadRequestError, None),
+        ("cancelled", asyncio.CancelledError, None),
+        ("truncated_text", None, None),
+        ("truncated_tool_arguments", None, None),
+        ("truncated_empty", ValueError, "没有有效内容"),
+        ("stop_with_tool_calls", None, None),
+        ("tool_calls_without_calls", None, None),
+        ("missing_tool_call_id", None, None),
+        ("empty_tool_call_id", None, None),
+        ("duplicate_tool_call_ids", None, None),
+        ("function_call", ValueError, "拒绝旧版工具协议"),
+        ("function_call_finish_reason", ValueError, "不支持旧版工具调用协议"),
+        ("custom_tool", ValueError, "携带非法字段"),
+        ("no_choices", ValueError, "未返回任何候选结果"),
     ],
 )
 def test_chat_completions_request_and_error_propagation(
@@ -192,10 +201,62 @@ def test_chat_completions_request_and_error_propagation(
     resources: ResourceStore,
     outcome: str,
     error_type: type[BaseException] | None,
+    error_message: str | None,
 ) -> None:
     caplog.set_level("DEBUG", logger="lunia.llm.protocols.openai")
     requests: list[httpx2.Request] = []
     response_text = " 离线回复\n"
+    finish_reason = "stop"
+    if outcome.startswith("truncated_"):
+        finish_reason = "length"
+    elif outcome in {
+        "tool_calls_without_calls",
+        "missing_tool_call_id",
+        "empty_tool_call_id",
+        "duplicate_tool_call_ids",
+    }:
+        finish_reason = "tool_calls"
+    elif outcome == "function_call_finish_reason":
+        finish_reason = "function_call"
+
+    response_content = (
+        None
+        if outcome in {"truncated_empty", "truncated_tool_arguments"}
+        else response_text
+    )
+    response_message: dict[str, object] = {
+        "role": "assistant",
+        "content": response_content,
+    }
+    arguments = '{"query":' if outcome == "truncated_tool_arguments" else "{}"
+    call_ids = {
+        "truncated_tool_arguments": ("call_1",),
+        "stop_with_tool_calls": ("call_1",),
+        "missing_tool_call_id": (None,),
+        "empty_tool_call_id": ("",),
+        "duplicate_tool_call_ids": ("call_1", "call_1"),
+    }.get(outcome, ())
+    if call_ids:
+        calls: list[dict[str, object]] = []
+        for call_id in call_ids:
+            raw_call: dict[str, object] = {
+                "type": "function",
+                "function": {"name": "lookup", "arguments": arguments},
+            }
+            if call_id is not None:
+                raw_call["id"] = call_id
+            calls.append(raw_call)
+        response_message["tool_calls"] = calls
+    if outcome == "function_call":
+        response_message["function_call"] = {"name": "lookup", "arguments": "{}"}
+    if outcome == "custom_tool":
+        response_message["tool_calls"] = [
+            {
+                "id": "call_1",
+                "type": "custom",
+                "custom": {"name": "lookup", "input": "raw input"},
+            }
+        ]
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
@@ -205,17 +266,6 @@ def test_chat_completions_request_and_error_propagation(
             return httpx2.Response(400, json={"error": {"message": "离线拒绝"}})
         if outcome == "cancelled":
             raise asyncio.CancelledError()
-        message: dict[str, object] = {"role": "assistant", "content": response_text}
-        function = {"name": "lookup", "arguments": "{}"}
-        finish_reason = "length"
-        if outcome == "tool_calls":
-            message["tool_calls"] = [
-                {"id": "call_1", "type": "function", "function": function}
-            ]
-        if outcome == "function_call":
-            message["function_call"] = function
-        if outcome == "tool_finish_reason":
-            finish_reason = "tool_calls"
         return httpx2.Response(
             200,
             json={
@@ -228,11 +278,13 @@ def test_chat_completions_request_and_error_propagation(
                     "completion_tokens": 4,
                     "total_tokens": 11,
                 },
-                "choices": [
+                "choices": []
+                if outcome == "no_choices"
+                else [
                     {
                         "index": 0,
                         "finish_reason": finish_reason,
-                        "message": message,
+                        "message": response_message,
                     }
                 ],
             },
@@ -270,19 +322,24 @@ def test_chat_completions_request_and_error_propagation(
         )
         try:
             if error_type is None:
-                assert await manager.complete(request) == LLMResponse(
-                    message=Message(
-                        role="assistant", content=(TextPart(response_text),)
-                    ),
-                    model="offline-model-version",
-                    usage=Usage(input_tokens=7, output_tokens=4, total_tokens=11),
-                    finish_reason="length",
+                result = await manager.complete(request)
+                assert result.message.role == "assistant"
+                assert result.message.content == (
+                    (TextPart(response_content),)
+                    if response_content is not None
+                    else ()
                 )
-            elif error_type is ValueError:
-                with pytest.raises(ValueError, match="不支持工具调用"):
-                    await manager.complete(request)
+                assert [
+                    (call.id, call.name, call.arguments)
+                    for call in result.message.tool_calls
+                ] == [(call_id, "lookup", arguments) for call_id in call_ids]
+                assert result.model == "offline-model-version"
+                assert result.usage == Usage(
+                    input_tokens=7, output_tokens=4, total_tokens=11
+                )
+                assert result.finish_reason == finish_reason
             else:
-                with pytest.raises(error_type):
+                with pytest.raises(error_type, match=error_message):
                     await manager.complete(request)
         finally:
             await manager.close()
@@ -300,14 +357,24 @@ def test_chat_completions_request_and_error_propagation(
         {"role": "assistant", "content": "你好！"},
         {"role": "user", "content": "请\n继续"},
     ]
-    assert json.loads(payload) == expected_messages
-    if outcome == "success":
-        assert logs[1].levelname == "INFO"
-        assert (
-            "response_model=offline-model-version usage=Usage(" in logs[1].getMessage()
+    assert json.loads(payload) == {"messages": expected_messages}
+    if outcome == "no_choices":
+        assert logs[1].getMessage() == (
+            "LLM 响应 response_model=offline-model-version choices=[]"
         )
-        assert logs[2].levelname == "DEBUG"
-        assert logs[2].getMessage() == f"LLM 响应\n{response_text}"
+    elif outcome not in {"network", "rejected", "cancelled"}:
+        assert logs[1].levelname == "DEBUG"
+        header, body = logs[1].getMessage().split("\n", 1)
+        assert header == (
+            f"LLM 响应 response_model=offline-model-version finish_reason={finish_reason}"
+        )
+        assert json.loads(body) == response_message
+    if error_type is None:
+        assert logs[2].levelname == "INFO"
+        assert (
+            "response_model=offline-model-version usage=Usage(input_tokens=7, "
+            "output_tokens=4, total_tokens=11) elapsed=" in logs[2].getMessage()
+        )
     assert request.url.path == "/chat/completions"
     assert json.loads(request.content) == {
         "model": "deepseek-flash",
@@ -316,32 +383,182 @@ def test_chat_completions_request_and_error_propagation(
     }
 
 
-@pytest.mark.parametrize(
-    ("messages", "tools", "error"),
-    [
-        (
-            [
+def test_tool_call_round_trip_preserves_wire_payload_and_debug_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    resources: ResourceStore,
+) -> None:
+    logger = "lunia.llm.protocols.openai"
+    caplog.set_level("DEBUG", logger=logger)
+    api_key = "offline-secret"
+    payloads: list[dict[str, object]] = []
+    tool = ToolDefinition(
+        "get_time",
+        "查询当前时间",
+        {
+            "type": "object",
+            "properties": {"timezone": {"type": "string", "description": "IANA 时区"}},
+            "required": ["timezone"],
+            "additionalProperties": False,
+        },
+    )
+    arguments = ' {\n  "timezone": "Asia/Shanghai"\n} '
+    assistant = {
+        "role": "assistant",
+        "content": " 我先查询时间。\n",
+        "tool_calls": [
+            {
+                "id": "call_time",
+                "type": "function",
+                "function": {"name": "get_time", "arguments": arguments},
+            },
+        ],
+    }
+    final_message = {"role": "assistant", "content": " 上海现在是上午九点。\n"}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["Authorization"] == f"Bearer {api_key}"
+        payloads.append(json.loads(request.content))
+        first = len(payloads) == 1
+        return httpx2.Response(
+            200,
+            json={
+                "id": "offline",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "offline-version",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls" if first else "stop",
+                        "message": assistant if first else final_message,
+                    },
+                ],
+            },
+        )
+
+    async def scenario() -> None:
+        sdk = AsyncOpenAI(
+            base_url="https://offline.invalid",
+            api_key=api_key,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        )
+        monkeypatch.setattr(
+            "lunia.llm.protocols.openai.AsyncOpenAI", Mock(return_value=sdk)
+        )
+        manager = LLMManager(
+            providers={"offline": ProviderConfig("https://offline.invalid", api_key)},
+            models={"chat": ModelConfig("offline", "offline-model")},
+            resources=resources,
+        )
+        messages = [Message("user", (TextPart("上海现在几点？"),))]
+        try:
+            first = await manager.complete(LLMRequest("chat", messages, tools=(tool,)))
+            assert first == LLMResponse(
                 Message(
-                    "assistant", (TextPart("hello"),), (ToolCall("1", "lookup", "{}"),)
+                    "assistant",
+                    (TextPart(" 我先查询时间。\n"),),
+                    (ToolCall("call_time", "get_time", arguments),),
+                ),
+                "offline-version",
+                finish_reason="tool_calls",
+            )
+            messages.extend(
+                (
+                    first.message,
+                    Message(
+                        "tool",
+                        (TextPart("上午"), TextPart("九点")),
+                        tool_call_id="call_time",
+                    ),
                 )
-            ],
-            (),
-            "工具调用",
-        ),
-        ([Message("assistant", tool_call_id="1")], (), "工具调用"),
-        ([Message("tool", (TextPart("result"),), tool_call_id="1")], (), "tool 角色"),
+            )
+            final = await manager.complete(LLMRequest("chat", messages, tools=(tool,)))
+            assert final == LLMResponse(
+                Message("assistant", (TextPart(" 上海现在是上午九点。\n"),)),
+                "offline-version",
+                finish_reason="stop",
+            )
+        finally:
+            await manager.close()
+
+    asyncio.run(scenario())
+
+    expected_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_time",
+                "description": "查询当前时间",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "timezone": {"type": "string", "description": "IANA 时区"}
+                    },
+                    "required": ["timezone"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+    user = {"role": "user", "content": "上海现在几点？"}
+    feedback = {"role": "tool", "content": "上午九点", "tool_call_id": "call_time"}
+    expected_requests = [
+        {"messages": [user], "tools": expected_tools},
+        {"messages": [user, assistant, feedback], "tools": expected_tools},
+    ]
+    assert payloads == [
+        {"model": "offline-model", "max_tokens": None, **request}
+        for request in expected_requests
+    ]
+    logs = [record.getMessage() for record in caplog.records if record.name == logger]
+    assert all(
+        api_key not in entry and "authorization" not in entry.lower() for entry in logs
+    )
+    assert [
+        json.loads(entry.split("\n", 1)[1])
+        for entry in logs
+        if entry.startswith("LLM 请求") and "\n" in entry
+    ] == expected_requests
+    assert [
+        (header, json.loads(body))
+        for entry in logs
+        if entry.startswith("LLM 响应")
+        for header, body in [entry.split("\n", 1)]
+    ] == [
+        ("LLM 响应 response_model=offline-version finish_reason=tool_calls", assistant),
+        ("LLM 响应 response_model=offline-version finish_reason=stop", final_message),
+    ]
+
+
+_TOOL_CALL = ToolCall("call_1", "lookup", "{}")
+
+
+@pytest.mark.parametrize(
+    ("message", "error"),
+    [
+        (Message("system", tool_calls=(_TOOL_CALL,)), "工具调用"),
+        (Message("system", tool_call_id="call_1"), "工具调用"),
+        (Message("user", (TextPart("hello"),), (_TOOL_CALL,)), "工具调用"),
+        (Message("user", (TextPart("hello"),), tool_call_id="call_1"), "工具调用"),
+        (Message("assistant", tool_call_id="call_1"), "assistant 携带非法字段"),
+        (Message("assistant"), "assistant 消息没有有效内容"),
+        (Message("assistant", (TextPart(" \n"),)), "assistant 消息没有有效内容"),
+        (Message("tool", (TextPart("result"),)), "tool 未携带有效字段"),
         (
-            [Message("user", (TextPart("hello"),))],
-            (ToolDefinition("lookup", "", {}),),
-            "tools",
+            Message("tool", (TextPart("result"),), tool_call_id=""),
+            "tool 未携带有效字段",
+        ),
+        (
+            Message("tool", tool_calls=(_TOOL_CALL,), tool_call_id="call_1"),
+            "tool 携带非法字段",
         ),
     ],
 )
 def test_unsupported_requests_are_rejected_before_transport(
     monkeypatch: pytest.MonkeyPatch,
     resources: ResourceStore,
-    messages: list[Message],
-    tools: tuple[ToolDefinition, ...],
+    message: Message,
     error: str,
 ) -> None:
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -363,7 +580,7 @@ def test_unsupported_requests_are_rejected_before_transport(
         )
         try:
             with pytest.raises(ValueError, match=error):
-                await manager.complete(LLMRequest("chat", messages, tools=tools))
+                await manager.complete(LLMRequest("chat", [message]))
         finally:
             await manager.close()
 

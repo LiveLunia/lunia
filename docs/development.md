@@ -28,6 +28,7 @@ uv run python -m lunia.core.runtime
 | `DEEPSEEK_API_KEY` | Runtime 启动入口和 `tests.manual.harness_chat` 从进程环境变量读取 |
 | `TEST_QQ` | Runtime 启动入口从进程环境变量读取，作为 `ChatDemo` 的私聊白名单 |
 | `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL` | `tests.manual.vision_chat` 从进程环境变量读取，用于配置视觉模型的 OpenAI 兼容端点、密钥与模型 ID |
+| `TOOL_BASE_URL` / `TOOL_API_KEY` / `TOOL_MODEL` | `tests.manual.tool_chat` 从进程环境变量读取，用于配置支持工具调用的 OpenAI 兼容端点、密钥与模型 ID |
 | `LUNIA_FILE_LOG` | 默认启用并写入 `logs/lunia.log`（`DEBUG` 级）；仅当显式设为 `0` 时关闭文件日志 |
 | `LUNIA_DEBUG` | 默认关闭；设为 `1` 时控制台输出提升为 `DEBUG` 级，同时将 `lunia.llm.protocols.openai` 提升至 `DEBUG` 级以输出完整 LLM 请求/响应与图片元信息（启用文件日志时也会写入 `logs/lunia.log`） |
 | Runtime 的 WebSocket 地址 | 固定为 `ws://127.0.0.1:3799`，不读取 `NAPCAT_URL` |
@@ -44,8 +45,8 @@ uv run python -m lunia.core.runtime
 - **常规模式（未设 `LUNIA_DEBUG=1`）**：控制台输出 `INFO` 及以上日志，`logs/lunia.log` 记录其他模块的 `DEBUG` 日志（例如 NapCat 解析结果），但 `lunia.llm.protocols.openai` 固定为 `INFO` 级——只记录模型名、实际响应模型、`Usage` 与耗时，不输出完整提示词和响应正文。
 - **调试模式（`LUNIA_DEBUG=1`）**：控制台与日志文件（未设 `LUNIA_FILE_LOG=0` 时）均输出：
   - 每张图片资源的 `resource_id`、`source` 类型、`location`（URL 或本地路径）与 `mime_type`。
-  - 格式化后的 Chat Completions 请求消息数组；其中超过 64 字符的 `data:...;base64,...` 会自动截断为 `… [已截断，原始 Base64 长度=N]`，避免终端和日志文件被巨型 Base64 刷屏。
-  - 模型原始文本响应。
+  - 格式化后的 Chat Completions 请求，包括完整工具定义和 JSON Schema、历史 Assistant 工具调用、回填的 Tool 消息及对应 `tool_call_id`。图片 Data URL 的 Base64 超过 64 字符时显示前 64 字符及原始长度。
+  - 模型的完整文本、`finish_reason` 和工具调用的 ID、名称及原始 `arguments` 字符串。
   - 日志过程绝不记录 API Key 或 `Authorization` 请求头。
 
 ### Runtime 运行与退出行为
@@ -91,7 +92,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例（当前共 314 个离线用例）并跳过 `tests/manual/`；异步测试由同步测试函数通过 `asyncio.run()` 驱动，所有离线测试均使用替身，不需要真实 NapCat 或 LLM 环境变量。
+Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例并跳过 `tests/manual/`。异步测试由同步测试函数通过 `asyncio.run()` 驱动，离线测试使用替身，无需真实 NapCat 或 LLM 环境变量。
 
 | 目录 / 文件 | 覆盖范围 |
 | --- | --- |
@@ -100,11 +101,11 @@ Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收�
 | `tests/core/events/` | Envelope 投递、FIFO、容量限制、分发隔离与关闭行为 |
 | `tests/core/test_logging.py` | `LUNIA_FILE_LOG` 与 `LUNIA_DEBUG` 组合下的控制台与文件日志输出行为 |
 | `tests/harness/` | `SessionKey` 隔离、`SessionStore` 懒创建、`ConvService` 多轮历史拼接、整轮裁剪、失败/取消不污染历史、同会话加锁串行与跨会话并发 |
-| `tests/llm/` | `LLMManager` 客户端复用与幂等关闭、模型路由、异常传播、OpenAI 多模态图片转换（`URLSource` 直传与 `FileSource`/`BytesSource` Base64）、MIME 校验、不支持的 Tool/File 请求前置拒绝与调试日志 Base64 截断 |
+| `tests/llm/` | `LLMManager` 关闭、模型路由与异常传播，工具定义及调用结果往返、异常协议字段与响应元数据，OpenAI 多模态图片转换、MIME 校验、File 输入拒绝与调试日志 Base64 截断 |
 | `tests/resources/` | `ResourceStore` 轻量登记、参数校验、条目/体积/内存上限、`URLSource` 流式下载与双层超时/禁重定向、并发信号量与取消释放、幂等关闭及排队复检 |
 | `tests/resolvers/` | 名称补全、缓存回退与事件副本 |
 | `tests/integration/` | 群聊和私聊的多轮离线回复链路（含 `message_sent`），以及 `Runtime` 的排空顺序与 `LLMManager`/`ResourceStore` 释放保证 |
-| `tests/manual/` | 需要显式运行的真实 NapCat、Harness 多轮对话与视觉模型联调脚本 |
+| `tests/manual/` | 需要显式运行的真实 NapCat、Harness 多轮对话、视觉模型与工具调用联调脚本 |
 
 可以按目录单独跑某块测试，例如 `uv run pytest tests/harness tests/resources tests/llm`。
 
@@ -120,9 +121,16 @@ Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收�
 | `uv run python -m tests.manual.napcat_cli` | `NAPCAT_TOKEN`（可选 `NAPCAT_URL`） | 交互式调用 `NapCatAPI` 的 103 个公开异步方法（不包含 5 个以下划线开头的协议方法），支持 `list`、`help`、`exit` |
 | `uv run python -m tests.manual.harness_chat` | `DEEPSEEK_API_KEY` | 终端多轮纯文本联调，直接验证 `ConvService` + `HarnessEngine` + `SessionStore` + `LLMManager` + `ResourceStore`（`max_turns=10`，输入 `/exit` 退出） |
 | `uv run python -m tests.manual.vision_chat` | `VISION_BASE_URL`、`VISION_API_KEY`、`VISION_MODEL` | 终端多模态读图多轮联调，支持输入本地图片路径（`FileSource` + 自动推断 `image/*` MIME）或可信 HTTP(S) 图片 URL（`URLSource`），首轮附带 `ImagePart`，后续轮次继续文本追问（输入 `/exit` 退出） |
+| `uv run --with tzdata python -m tests.manual.tool_chat` | `TOOL_BASE_URL`、`TOOL_API_KEY`、`TOOL_MODEL` | 使用 `get_time` 验证两次请求之间的工具调用、结果回填与文本回复（输入 `/exit` 退出） |
 | `uv run python -m lunia.core.runtime` | `NAPCAT_TOKEN`、`DEEPSEEK_API_KEY`、`TEST_QQ` | 联调 QQ → Harness 多轮文本对话 → QQ 的完整链路 |
 
 在 `napcat_cli` 中按 `分类.方法名` 调用接口，例如 `message.get_msg`、`group.get_group_info`、`user.get_stranger_info`。由于封装包含发消息、修改群资料等写操作，除内置只读列表外的接口在执行前都会弹出二次确认。
+
+### 工具调用联调
+
+在当前 PowerShell 终端设置 `TOOL_BASE_URL`（Chat Completions 的 API 基础地址）、`TOOL_API_KEY`（供应商密钥）和 `TOOL_MODEL`（支持函数工具调用的模型 ID），再运行 `uv run --with tzdata python -m tests.manual.tool_chat`。`--with tzdata` 为本次运行提供 Windows 上所需的 IANA 时区数据。需要查看协议日志时可设置 `$env:LUNIA_DEBUG = '1'`。
+
+输入「请用工具查询 `Asia/Shanghai` 现在几点」。脚本会显示第一次响应和原始工具参数，读取指定时区的本机当前时间，再回填工具结果并显示第二次响应。每道题使用独立消息列表，最多发起两次模型请求。
 
 ### 当前真实多轮与视觉联调结果
 

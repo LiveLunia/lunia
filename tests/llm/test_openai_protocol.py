@@ -7,9 +7,22 @@ from unittest.mock import AsyncMock, Mock, call
 import httpx2
 import pytest
 from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletionMessage
 
-from lunia.llm.models import FilePart, ImagePart, Message, TextPart, ToolCall
-from lunia.llm.protocols.openai import OpenAICompatibleClient, to_openai_messages
+from lunia.llm.models import (
+    FilePart,
+    ImagePart,
+    Message,
+    TextPart,
+    ToolCall,
+    parts_to_text,
+    to_text,
+)
+from lunia.llm.protocols.openai import (
+    OpenAICompatibleClient,
+    from_openai_message,
+    to_openai_messages,
+)
 from lunia.resources.models import BytesSource, FileSource, URLSource
 from lunia.resources.store import ResourceStore
 
@@ -134,10 +147,13 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     ]
     debug_url = f"data:image/jpeg;base64,{encoded[:64]}… [已截断，原始 Base64 长度={len(encoded)}]"
     expected_parts[4] = {"type": "image_url", "image_url": {"url": debug_url}}
-    assert json.loads(request_log.split("\n", 1)[1]) == [
-        {"role": "user", "content": expected_parts}
-    ]
-    assert "LLM 响应\n 图片回复\n" in logs
+    assert json.loads(request_log.split("\n", 1)[1]) == {
+        "messages": [{"role": "user", "content": expected_parts}],
+    }
+    (response_log,) = [entry for entry in logs if entry.startswith("LLM 响应")]
+    header, body = response_log.split("\n", 1)
+    assert header == "LLM 响应 response_model=vision-model finish_reason=stop"
+    assert json.loads(body) == {"role": "assistant", "content": " 图片回复\n"}
     assert all(encoded[:65] not in entry for entry in logs)
     assert all(
         key not in entry and "authorization" not in entry.lower() for entry in logs
@@ -170,6 +186,150 @@ def test_local_image_requires_valid_mime_type(mime_type: str | None) -> None:
             await resources.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("text", "has_tool_calls"),
+    [(" 文本\n", False), (None, True), (" 文本\n", True)],
+    ids=["text", "tool-only", "mixed"],
+)
+def test_assistant_message_round_trip(text: str | None, has_tool_calls: bool) -> None:
+    payload: dict[str, object] = {"role": "assistant", "content": text}
+    calls = ()
+    if has_tool_calls:
+        payload["tool_calls"] = [
+            {
+                "id": "call_b",
+                "type": "function",
+                "function": {
+                    "name": "get_time",
+                    "arguments": ' { "timezone": "日本" }\n',
+                },
+            },
+            {
+                "id": "call_a",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": '{"partial":'},
+            },
+        ]
+        calls = (
+            ToolCall("call_b", "get_time", ' { "timezone": "日本" }\n'),
+            ToolCall("call_a", "lookup", '{"partial":'),
+        )
+
+    message = from_openai_message(ChatCompletionMessage.model_validate(payload))
+    assert message == Message(
+        "assistant", (TextPart(text),) if text is not None else (), calls
+    )
+    assert asyncio.run(to_openai_messages([message], Mock(spec=ResourceStore))) == [
+        payload
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "", " \t\n"],
+    ids=["null-text", "empty-text", "whitespace-text"],
+)
+def test_response_requires_text_or_tool_calls(content: str | None) -> None:
+    message = ChatCompletionMessage(role="assistant", content=content, tool_calls=[])
+    with pytest.raises(ValueError, match="没有有效内容"):
+        from_openai_message(message)
+
+
+def test_whitespace_is_ignored_when_response_has_tool_calls() -> None:
+    message = ChatCompletionMessage.model_validate(
+        {
+            "role": "assistant",
+            "content": " \t\n",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                }
+            ],
+        }
+    )
+    assert from_openai_message(message) == Message(
+        "assistant", tool_calls=(ToolCall("call_1", "lookup", "{}"),)
+    )
+
+
+def test_to_text_rejects_tool_metadata_but_parts_to_text_joins_text() -> None:
+    parts = (TextPart(" 前缀"), TextPart("\n后缀 "))
+    assert parts_to_text(parts) == " 前缀\n后缀 "
+    assert to_text(Message("assistant", parts)) == " 前缀\n后缀 "
+    assert parts_to_text(()) == ""
+    for message in (
+        Message("assistant", parts, (ToolCall("call_1", "lookup", "{}"),)),
+        Message("tool", parts, tool_call_id="call_1"),
+    ):
+        assert parts_to_text(message.content) == " 前缀\n后缀 "
+        with pytest.raises(ValueError, match="工具调用"):
+            to_text(message)
+
+
+@pytest.mark.parametrize("part", [ImagePart("image"), FilePart("file")])
+def test_text_conversion_rejects_non_text_parts(part: ImagePart | FilePart) -> None:
+    with pytest.raises(ValueError, match=type(part).__name__):
+        parts_to_text((TextPart("text"), part))
+    with pytest.raises(ValueError, match=type(part).__name__):
+        to_text(Message("assistant", (part,)))
+
+
+@pytest.mark.parametrize(
+    ("call_ids", "result_ids"),
+    [
+        ((), ("call_1",)),
+        (("call_1",), ("unrelated",)),
+        (("call_1", "call_2"), ("call_1",)),
+        (("call_1",), ("call_1", "call_1")),
+        (("call_1", "call_1"), ("call_1",)),
+        (("",), ()),
+    ],
+    ids=[
+        "orphan-result",
+        "mismatched-id",
+        "missing-result",
+        "duplicate-result",
+        "duplicate-call",
+        "empty-call-id",
+    ],
+)
+def test_current_encoder_forwards_unchecked_tool_history(
+    call_ids: tuple[str, ...], result_ids: tuple[str, ...]
+) -> None:
+    messages: list[Message] = []
+    expected: list[dict[str, object]] = []
+    if call_ids:
+        messages.append(
+            Message(
+                "assistant",
+                tool_calls=tuple(ToolCall(id_, "lookup", "{}") for id_ in call_ids),
+            )
+        )
+        expected.append(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": id_,
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"},
+                    }
+                    for id_ in call_ids
+                ],
+            }
+        )
+    for id_ in result_ids:
+        messages.append(Message("tool", (TextPart("result"),), tool_call_id=id_))
+        expected.append({"role": "tool", "content": "result", "tool_call_id": id_})
+
+    assert (
+        asyncio.run(to_openai_messages(messages, Mock(spec=ResourceStore))) == expected
+    )
 
 
 @pytest.mark.parametrize(

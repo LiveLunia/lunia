@@ -44,17 +44,21 @@ class Message:
     tool_call_id: str | None = None
 
 
-def to_text(message: Message) -> str:
-    """按顺序拼接纯文本消息的片段。"""
-    if message.tool_calls or message.tool_call_id is not None:
-        raise ValueError("不支持将工具调用消息转换为纯文本")
-
+def parts_to_text(content: tuple[ContentPart, ...]) -> str:
     texts: list[str] = []
-    for part in message.content:
+    for part in content:
         if not isinstance(part, TextPart):
             raise ValueError(f"不支持将 {type(part).__name__} 转换为纯文本")
         texts.append(part.text)
+
     return "".join(texts)
+
+
+def to_text(message: Message) -> str:
+    if message.tool_calls or message.tool_call_id is not None:
+        raise ValueError("不支持将工具调用消息转换为纯文本")
+
+    return parts_to_text(message.content)
 
 
 @dataclass(frozen=True, slots=True)
