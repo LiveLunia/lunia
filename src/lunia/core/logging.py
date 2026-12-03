@@ -72,6 +72,7 @@ def setup_logging() -> None:
     )
     file_handler.setLevel(logging.DEBUG)
     if not debug:
+        # 通过记录属性过滤按需调试日志，避免日志基础设施反向硬编码上层业务模块名。
         file_handler.addFilter(
             lambda record: (
                 record.levelno >= logging.INFO

@@ -45,6 +45,7 @@ logger = get_opt_in_debug_logger(__name__)
 
 
 def _image_url_for_log(url: str) -> str:
+    """截断调试日志中超长的 Base64 Data URL，避免完整图片载荷刷屏。"""
     if url[:5].lower() != "data:":
         return url
     separator = url.find(",")
@@ -61,6 +62,7 @@ def _image_url_for_log(url: str) -> str:
 def _messages_for_log(
     payload: list[ChatCompletionMessageParam],
 ) -> list[ChatCompletionMessageParam]:
+    """生成仅用于调试日志的消息副本，对其中的图片 Data URL 做截断脱敏。"""
     preview: list[ChatCompletionMessageParam] = []
     for message in payload:
         if message["role"] == "user" and not isinstance(message["content"], str):
@@ -86,6 +88,7 @@ def _log_request(
     *,
     stream: bool = False,
 ) -> None:
+    """在开启 LUNIA_DEBUG=1 时记录脱敏后的完整请求体，不记录 API Key 与鉴权头。"""
     if not logger.isEnabledFor(logging.DEBUG):
         return
 
@@ -107,6 +110,11 @@ async def to_image_url(
     part: ImagePart,
     resources: ResourceStore,
 ) -> str:
+    """将 ImagePart 解析为协议可用的图片 URL 或 Base64 Data URL。
+
+    URLSource 直接透传远程地址而不触发本地下载；FileSource / BytesSource
+    需具备合法 image/* MIME 类型，按需读取后编码为 data URL。
+    """
     resource_id = part.resource_id
     resource = resources.get(resource_id)
     if logger.isEnabledFor(logging.DEBUG):
@@ -227,7 +235,13 @@ async def to_openai_messages(
     messages: list[Message],
     resources: ResourceStore,
 ) -> list[ChatCompletionMessageParam]:
+    """将统一消息列表转换为 Chat Completions 载荷，并校验工具调用配对顺序。
+
+    遇到含 tool_calls 的 assistant 消息后，后续必须紧跟同批全部 tool_call_id
+    的 tool 结果（允许同批乱序，但禁止缺失、重复、未知 ID 或中途插入其他角色）。
+    """
     result: list[ChatCompletionMessageParam] = []
+    # 记录当前待回填的同批 tool_call_id；全部消除前禁止出现非 tool 消息。
     pending_tool_ids: set[str] = set()
 
     for message in messages:
@@ -243,6 +257,7 @@ async def to_openai_messages(
                     )
                 )
             case "user":
+                # 纯文本 user 消息降级为字符串载荷，兼容不支持数组 content 的端点。
                 if all(isinstance(part, TextPart) for part in message.content):
                     content = to_text(message)
                 else:
@@ -308,6 +323,7 @@ def from_openai_message(
     *,
     finish_reason: str | None = None,
 ) -> Message:
+    """将非流式协议消息转换为统一 Message，严格校验终态与工具调用一致性。"""
     if finish_reason == "function_call":
         raise ValueError("不支持旧版工具调用协议")
     if message.function_call is not None:
@@ -374,6 +390,7 @@ class OpenAICompatibleClient:
         max_tokens: int | None = None,
         tools: tuple[ToolDefinition, ...] = (),
     ) -> LLMResponse:
+        """发起非流式 Chat Completions 请求并校验返回终态、消息与用量。"""
         payload = await to_openai_messages(messages, self._resources)
         tool_payload = to_openai_tools(tools) if tools else None
         _log_request(model, max_tokens, payload, tool_payload)
@@ -441,7 +458,11 @@ class OpenAICompatibleClient:
         max_tokens: int | None = None,
         tools: tuple[ToolDefinition, ...] = (),
     ) -> AsyncGenerator[StreamEvent]:
-        """发起流式模型请求，持续返回标准化增量事件。"""
+        """发起流式 Chat Completions 请求，持续产出标准化 StreamEvent。
+
+        仅在收到合法 finish_reason 且底层 SSE 流完整结束后产出唯一的 StreamEnd；
+        提前关闭、校验报错、网络异常或协程取消都会通过 async with stream 立即释放连接。
+        """
 
         payload = await to_openai_messages(messages, self._resources)
         tool_payload = to_openai_tools(tools) if tools else None
@@ -460,6 +481,7 @@ class OpenAICompatibleClient:
         response_model = model
         finish_reason: str | None = None
         usage: Usage | None = None
+        # 绑定底层 SDK 流的生命周期，确保上层 aclose() 或取消时立即关闭 HTTP 连接。
         async with stream:
             async for chunk in stream:
                 response_model = chunk.model or response_model
@@ -483,6 +505,8 @@ class OpenAICompatibleClient:
                 ):
                     raise ValueError("不支持旧版工具调用协议")
 
+                # 兼容 OpenAI 尾部 usage 分块：收到 finish_reason 后继续读完尾部 chunk，
+                # 但禁止再次出现 finish_reason 或新的内容/工具增量。
                 if finish_reason is not None:
                     if reason is not None:
                         raise ValueError("流式响应重复返回 finish_reason")

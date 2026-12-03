@@ -22,7 +22,10 @@ class _ToolCallBuffer:
 
 
 class StreamAggregator:
-    """将流式增量聚合为完整的 LLMResponse。"""
+    """将协议层标准 StreamEvent 序列聚合为与非流式路径等价的 LLMResponse。
+
+    使 HarnessEngine 对 complete 与 stream 双路径保持一致的响应结构与终态校验语义。
+    """
 
     def __init__(self) -> None:
         self._texts: list[str] = []
@@ -30,6 +33,7 @@ class StreamAggregator:
         self._end: StreamEnd | None = None
 
     def feed(self, event: StreamEvent) -> None:
+        """按到达顺序吸收单个流式事件，校验时序、索引及工具元信息一致性。"""
         if self._end is not None:
             raise ValueError("流式响应结束后收到额外事件")
 
@@ -38,6 +42,7 @@ class StreamAggregator:
                 self._texts.append(text)
 
             case ToolCallDelta():
+                # 排除 bool（bool 是 int 子类）和负索引，防止异常分片污染聚合表。
                 if type(event.index) is not int or event.index < 0:
                     raise ValueError(f"无效的工具调用 index: {event.index!r}")
 
@@ -65,6 +70,7 @@ class StreamAggregator:
                 self._end = event
 
     def build(self) -> LLMResponse:
+        """在收到 StreamEnd 后构建并校验完整响应，还原工具调用顺序与终态约束。"""
         if self._end is None:
             raise ValueError("流式响应读取未完成")
 
@@ -74,6 +80,7 @@ class StreamAggregator:
         finish_reason = self._end.finish_reason
 
         if finish_reason not in ("stop", "tool_calls"):
+            # 与非流式协议一致：异常终态下工具片段可能被截断，仅保留文本交上层处理。
             return LLMResponse(
                 message=Message(
                     role="assistant",
@@ -86,6 +93,7 @@ class StreamAggregator:
 
         calls: list[ToolCall] = []
         seen: set[str] = set()
+        # 按 index 升序输出，保证乱序交错到达的工具增量还原为模型发出的原始顺序。
         for index in sorted(self._tool_calls):
             buffer = self._tool_calls[index]
 

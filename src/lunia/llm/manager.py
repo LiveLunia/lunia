@@ -9,7 +9,7 @@ from lunia.resources.store import ResourceStore
 
 
 class LLMManager:
-    """管理模型别名与 Provider 客户端。"""
+    """按别名路由模型、按 Provider 复用协议客户端，提供 complete / stream 双接口。"""
 
     def __init__(
         self,
@@ -50,7 +50,7 @@ class LLMManager:
         self,
         request: LLMRequest,
     ) -> LLMResponse:
-        """执行非流式模型请求。"""
+        """执行非流式模型请求，直接返回完整的 LLMResponse。"""
         config, client = self._resolve(request.model)
 
         return await client.complete(
@@ -64,7 +64,7 @@ class LLMManager:
         self,
         request: LLMRequest,
     ) -> AsyncGenerator[StreamEvent]:
-        """执行流式模型请求，转发协议层的增量事件。"""
+        """执行流式模型请求，以异步生成器逐条转发协议层的标准化 StreamEvent。"""
         config, client = self._resolve(request.model)
 
         events = client.stream(
@@ -74,11 +74,13 @@ class LLMManager:
             tools=request.tools,
         )
 
+        # 通过 aclosing 确保调用方提前退出、取消或抛错时立即关闭下游生成器与 HTTP 流。
         async with aclosing(events):
             async for event in events:
                 yield event
 
     async def close(self) -> None:
+        """幂等关闭全部 Provider 客户端；取消期间仍等待底层连接清理完毕再重新抛出。"""
         if self._closed:
             return
 
@@ -89,6 +91,7 @@ class LLMManager:
             return_exceptions=True,
         )
         try:
+            # 屏蔽外部取消以避免部分客户端连接未关闭即退出；取消后再补等清理完成。
             results = await asyncio.shield(closing)
         except asyncio.CancelledError:
             await closing

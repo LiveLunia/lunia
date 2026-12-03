@@ -13,7 +13,7 @@ Lunia 是一个正在开发中的开源 AI 虚拟角色框架。
 
 为此，Lunia 围绕实时事件流、行动路由、大语言模型调用与角色状态管理展开设计，并尝试将决策模型与大语言模型结合，让角色拥有更自然的互动节奏。
 
-项目目前处于早期开发阶段：已经跑通 QQ（NapCat）入站事件流、按实例路由的出站行动、具备会话隔离与多轮上下文的基础 Harness（`ConvService` / `HarnessEngine` / `SessionStore`）、统一多模态资源系统（`ResourceStore`）以及 OpenAI 兼容协议的图片多模态调用。NapCat 图片资源接入、Tool Calling 协议转换与执行循环、流式响应，以及 `Actor`、`History`、`Memory` 和唯一在场状态机尚未实现。
+项目目前处于早期开发阶段，已跑通 QQ（NapCat）入站事件流、按实例路由的出站行动、隔离会话的多轮对话（`Turn` / `Session`）、OpenAI 兼容协议的图片多模态输入、Native Tool Calling、Harness 工具循环与 Streaming 流式输出，并均已通过离线测试与真实 API 联调。
 
 ## 定位与长期目标
 
@@ -21,7 +21,8 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 
 - 核心逻辑独立于具体的机器人框架、聊天平台、模型和游戏，外部接入都保持可替换。
 - 同一时间只处于一个主要在场状态或活动，避免同时参与彼此冲突的场景。
-- 优先复用成熟库，保持模块小而清晰，不为还没用到的需求提前搭重架子。
+- 外部输入严格校验，内部可信模块遵循接口契约，避免重复校验、防御性复制与不必要的抽象，底层基础设施不硬编码上层业务模块。
+- 优先复用成熟库，保持核心代码小而清晰，不为还没用到的需求提前搭重架子。
 - 逐步支持聊天、游戏和更多互动形式，同时保持角色状态与经历的连续性。
 
 ## 已经能做什么
@@ -29,28 +30,30 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 - **QQ / NapCat 接入**：`NapCatAdapter` 负责 WebSocket 连接（Bearer 鉴权、断线重连、`echo` 请求匹配与超时清理），解析 `message`、`message_sent`、戳一戳和撤回事件，并通过 `NapCatAPI` 按 6 个功能分类封装了 108 个协议接口。
 - **统一事件模型与事件流**：将 QQ 私聊、群聊事件转为不可变 `ChatEvent` dataclass（支持常见消息段和未知段保留），套上携带 `adapter_id` 的 `EventEnvelope`，经 `EventBus`、`EventDispatcher` 和 `AsyncConsumer` 投递给各路消费者。
 - **出站行动路由**：`ActionRouter` 根据 `adapter_id` 定位来源实例的 `AdapterProviders`，由 `ActionExecutor` 执行发消息（`SendMessage`）和戳一戳（`Poke`）。
-- **基础 Harness 与多轮会话**：`ConvService`、`HarnessEngine`、`SessionStore` 按 `(adapter_id, conversation_type, conversation_id)` 隔离会话历史；同会话通过 `asyncio.Lock` 串行保护，跨会话支持并发；动态注入 `system_prompt` 并按 `max_turns` 整轮裁剪，异常或取消时不污染历史。
-- **统一模型数据层与多模态协议**：`llm/models.py` 定义统一的 `ContentPart`（`TextPart` / `ImagePart` / `FilePart`）、`Message`、`LLMRequest` 和 `LLMResponse`；`LLMManager` 按 Provider 复用客户端、按别名路由模型；`OpenAICompatibleClient` 已支持 `user` 消息的图片多模态输入（`URLSource` 直传，`FileSource` / `BytesSource` 按需读取并 Base64 编码），并已通过真实多轮文本与视觉模型联调验证。
+- **Harness、会话与 Turn 管理**：`ConvService`、`HarnessEngine`、`SessionStore` 按 `(adapter_id, conversation_type, conversation_id)` 隔离进程内会话历史；同会话通过 `asyncio.Lock` 串行保护，跨会话支持并发；动态注入 `system_prompt`，以完整 `Turn` 为单位原子提交并按 `max_turns` 整轮裁剪，异常或取消时不污染已有历史。
+- **Native Tool Calling 与工具循环**：`ToolRegistry` 在注册入口做 Draft 2020-12 Schema 校验并深拷贝隔离，`ToolExecutor` 负责授权白名单、有限数值 JSON 解析、参数 Schema 校验、超时保护与脱敏错误回填；`HarnessEngine` 按模型发出顺序执行工具、回填结果并累计全轮 `Usage`（最多 `max_steps=8` 步），已通过真实 API 联调。QQ 普通文本对话默认传入空工具集合。
+- **统一模型数据层、多模态与 Streaming 流式输出**：`llm/models.py` 定义统一的 `ContentPart`（`TextPart` / `ImagePart` / `FilePart`）、`Message`、`LLMRequest`、`LLMResponse` 与 `StreamEvent`（`TextDelta` / `ToolCallDelta` / `StreamEnd`）；`LLMManager` 按 Provider 复用客户端、按别名路由模型，对外提供 `complete()` 与 `stream()` 双接口；`OpenAICompatibleClient` 支持 `user` 图片输入（`URLSource` 直传，`FileSource` / `BytesSource` 按需读取并 Base64 编码）、Native Tool Calling 与 SSE 流式响应；流式增量由 `StreamAggregator` 聚合为完整 `LLMResponse` 并经 `StreamHandler` 实时回调，与 `complete()` 共享同一套工具循环，并通过 `aclosing` / `async with stream` 保证取消或出错时立即释放连接。均已通过真实 API 联调。
 - **多模态资源系统（`ResourceStore`）**：支持 `URLSource`、`FileSource`、`BytesSource` 轻量登记并生成 `res_*` 引用，提供按需读取、单资源体积/条目数/内存配额/并发读取限制、流式 URL 下载保护（禁重定向与双层超时）和幂等关闭。
-- **运行时、调试日志与联调工具**：`Runtime` 串联日志输出、被戳回戳及基于 `ConvService` 的多轮文本对话演示（`ChatDemo`，群聊含 `lunia` 或私聊来自 `TEST_QQ` 时触发），退出时经 `AsyncExitStack` 按依赖逆序排空并依次关闭连接、模型客户端与资源管理器。内置彩色控制台日志、`logs/lunia.log` 文件日志（`LUNIA_FILE_LOG=0` 可关闭）、`LUNIA_DEBUG=1` 完整请求/响应调试输出（自动截断长 Base64），以及 6 个手动联调脚本（含终端多轮与视觉读图）。
+- **运行时、调试日志与联调工具**：`Runtime` 串联日志输出、被戳回戳及基于 `ConvService` 的多轮文本对话演示（`ChatDemo`，群聊含 `lunia` 或私聊来自 `TEST_QQ` 时触发），退出时经 `AsyncExitStack` 按依赖逆序排空并依次关闭连接、模型客户端与资源管理器。内置彩色控制台日志、`logs/lunia.log` 文件日志（`LUNIA_FILE_LOG=0` 可关闭）、基于 `get_opt_in_debug_logger` 的 `LUNIA_DEBUG=1` 按需调试日志（自动截断长 Base64），以及 8 个手动联调脚本（含终端多轮、视觉读图、工具循环与流式对话）。
 
 ## 尚未实现与规划中的部分
 
-- **NapCat 图片资源接入**：当前 NapCat 解析器仅在 `ImageSegment` 中保留 `file` / `url` 字段，尚未自动登记到 `ResourceStore`，`ChatDemo` 也只提取 `TextSegment`。
-- **Tool Calling 协议转换与执行循环**：`ToolDefinition`、`ToolCall` 及相关消息字段已在 `llm/models.py` 中预留定义，但 OpenAI 协议层目前会显式拒绝，`HarnessEngine` 也尚未实现工具执行循环；`FilePart` 文件输入同样尚未支持。
-- **流式响应与运行控制**：尚不支持 `stream=True` 流式输出与更细粒度的生成中断控制。
-- **角色核心与持久化**：`Actor` 行为调度中心、决策模型、唯一在场状态机，以及持久化 `History` / 经历时间线与长期 `Memory`。
-- **平台扩展、资源治理与游戏**：通用 `Adapter` 契约与多平台接入、资源自动回收与访问安全限制（SSRF / 路径白名单）、按会话隔离的事件队列，以及「谁是卧底」、UNO 等多人游戏交互。
+- **外部主动取消与实时打断入口**：当前已支持异步任务取消沿调用链传播并关闭流连接，但尚未提供面向外部的主动取消控制句柄、实时补话打断与运行仲裁机制。
+- **NapCat 多模态接入**：当前 NapCat 解析器仅在 `ImageSegment` 中保留 `file` / `url` 字段，尚未自动登记到 `ResourceStore`，`ChatDemo` 也只提取 `TextSegment`。
+- **文件输入**：`FilePart` 已预留类型，OpenAI 兼容协议目前仅支持文本和图片输入。
+- **持久化、缓存与资源生命周期治理**：`Session` 持久化、`Resource` 持久化与生命周期回收（Turn 裁剪不会自动 `remove()` 资源，且无 SSRF / 本地路径白名单）、`Resolver` 缓存的淘汰/TTL 与持久化均尚未实现。
+- **角色核心与高级框架能力**：`Actor` 行为调度中心、决策模型、唯一在场状态机、持久化 `History` / 经历时间线、长期 `Memory` 以及 `XMLite` 等均尚未实现。
+- **平台扩展与游戏**：通用 `Adapter` 契约与多平台接入、按会话隔离的事件队列，以及「谁是卧底」、UNO 等多人游戏交互。
 
 ## 架构概览
 
 ![Lunia 当前整体架构图](docs/assets/architecture.svg)
 
-更多模块职责、LLM 与 Harness 内部架构、ResourceStore 与多模态数据流及技术债分析见[架构说明](docs/architecture.md)。
+更多模块职责、工程原则、LLM 与 Harness 内部架构（工具循环、Turn/Session、Streaming）、ResourceStore 与多模态数据流及当前技术债见[架构说明](docs/architecture.md)。
 
 ## 环境要求与快速开始
 
-项目使用 Python **3.13**（`>=3.13,<3.14`）和 `uv` 管理环境。运行依赖为 `httpx`、`openai` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
+项目使用 Python **3.13**（`>=3.13,<3.14`）和 `uv` 管理环境。运行依赖为 `httpx`、`jsonschema`、`openai` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
 
 在项目根目录的 PowerShell 中安装依赖并验证入口：
 
@@ -73,7 +76,7 @@ uv run python -m lunia.core.runtime
 
 启动后会连接 QQ，输出聊天日志，并开启基于 `ConvService` 的多轮文本回复与被戳回戳演示，按 `Ctrl+C` 停止。如需查看完整 LLM 请求与响应日志，可在运行前设置 `$env:LUNIA_DEBUG = "1"`；如需关闭 `logs/lunia.log` 写入，可设置 `$env:LUNIA_FILE_LOG = "0"`。当前 `core/runtime.py` 固定连接 `ws://127.0.0.1:3799` 并使用 DeepSeek 兼容端点；程序不会自动读取 `.env` 文件，环境变量需要在终端中显式设置（`.env.example` 仅记录日志开关说明，VS Code 集成终端会按工作区配置加载 `.env`）。
 
-若不连接 QQ，也可以直接运行终端多轮文本联调（`uv run python -m tests.manual.harness_chat`）或视觉模型读图联调（`uv run python -m tests.manual.vision_chat`）。默认 `uv run pytest` 只跑离线自动化测试，不会连接真实 QQ 或模型服务。更多运行、测试和联调方式见[开发指南](docs/development.md)。
+无需连接 QQ 即可运行终端多轮文本联调（`uv run python -m tests.manual.harness_chat`）、视觉模型读图联调（`uv run python -m tests.manual.vision_chat`）、工具循环联调（`uv run --with tzdata python -m tests.manual.tool_chat`）或流式多轮工具联调（`uv run --with tzdata python -m tests.manual.stream_chat`）。`uv run pytest` 默认只运行离线自动化测试。运行配置见[开发指南](docs/development.md)。
 
 ## 项目结构
 
@@ -141,9 +144,11 @@ uv run python -m lunia.core.runtime
 │       │   ├── __init__.py
 │       │   ├── conversation.py
 │       │   ├── engine.py
+│       │   ├── models.py
 │       │   └── session.py
 │       ├── llm/
 │       │   ├── __init__.py
+│       │   ├── aggregator.py
 │       │   ├── config.py
 │       │   ├── manager.py
 │       │   ├── models.py
@@ -153,10 +158,15 @@ uv run python -m lunia.core.runtime
 │       │   ├── __init__.py
 │       │   ├── conversation.py
 │       │   └── username.py
-│       └── resources/
+│       ├── resources/
+│       │   ├── __init__.py
+│       │   ├── models.py
+│       │   └── store.py
+│       └── tools/
 │           ├── __init__.py
+│           ├── executor.py
 │           ├── models.py
-│           └── store.py
+│           └── registry.py
 ├── tests/
 │   ├── __init__.py
 │   ├── adapters/napcat/
@@ -168,7 +178,8 @@ uv run python -m lunia.core.runtime
 │   ├── llm/
 │   ├── manual/
 │   ├── resolvers/
-│   └── resources/
+│   ├── resources/
+│   └── tools/
 ├── .editorconfig
 ├── .env.example
 ├── .gitattributes
