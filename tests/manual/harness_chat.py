@@ -2,13 +2,13 @@ import asyncio
 import os
 from contextlib import AsyncExitStack
 
-from lunia.harness.conversation import ConvService
-from lunia.harness.engine import HarnessEngine
-from lunia.harness.session import SessionKey, SessionStore
+from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import Message, TextPart, to_text
 from lunia.resources.store import ResourceStore
+from lunia.tools.executor import ToolExecutor
+from lunia.tools.registry import ToolRegistry
 
 
 async def main() -> None:
@@ -33,7 +33,7 @@ async def main() -> None:
         cleanup.push_async_callback(llm.close)
 
         store = SessionStore()
-        engine = HarnessEngine(llm)
+        engine = HarnessEngine(llm, ToolExecutor(ToolRegistry()))
         harness = ConvService(
             engine=engine,
             store=store,
@@ -57,9 +57,9 @@ async def main() -> None:
                 continue
 
             message = Message(role="user", content=(TextPart(content),))
-            response = await harness.chat(key, message)
-            print(f"小鸽子：{to_text(response.message)}")
-            print(f"Token 用量：{response.usage}")
+            result = await harness.chat(key, message)
+            print(f"小鸽子：{to_text(result.response.message)}")
+            print(f"Token 用量：{result.usage}")
 
 
 if __name__ == "__main__":

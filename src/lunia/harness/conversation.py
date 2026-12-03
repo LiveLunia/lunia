@@ -1,6 +1,7 @@
-from lunia.llm.models import LLMRequest, LLMResponse, Message, TextPart
+from lunia.llm.models import LLMRequest, Message, TextPart, ToolDefinition
 
 from .engine import HarnessEngine
+from .models import HarnessResult, Turn
 from .session import SessionKey, SessionStore
 
 
@@ -27,25 +28,30 @@ class ConvService:
         key: SessionKey,
         message: Message,
         model: str = "chat",
-    ) -> LLMResponse:
+        tools: tuple[ToolDefinition, ...] = (),
+    ) -> HarnessResult:
         session = self._store.get_or_create(key)
-        max_messages = self._max_turns * 2
 
         async with session.lock:
             system = Message(role="system", content=(TextPart(self._system_prompt),))
+
             if message.role != "user":
                 raise ValueError("Expected a user message")
-            messages = [system, *session.messages, message]
+            messages = [system, *session.get_messages(), message]
 
             request = LLMRequest(
                 model=model,
                 messages=messages,
+                tools=tools,
             )
-            response = await self._engine.run(request)
-            if not response.message.content and not response.message.tool_calls:
-                return response
-            session.messages.extend([message, response.message])
+            result = await self._engine.run(request)
 
-            if len(session.messages) > max_messages:
-                session.messages = session.messages[-max_messages:]
-        return response
+            turn = Turn(
+                messages=(message, *result.messages),
+            )
+            session.turns.append(turn)
+
+            if len(session.turns) > self._max_turns:
+                session.turns = session.turns[-self._max_turns :]
+
+        return result

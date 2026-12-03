@@ -1,4 +1,4 @@
-"""终端 Tool Calling 联调，使用 TOOL_BASE_URL、TOOL_API_KEY 和 TOOL_MODEL。"""
+"""终端 Harness 工具循环联调，使用 TOOL_BASE_URL、TOOL_API_KEY 和 TOOL_MODEL。"""
 
 import asyncio
 import json
@@ -11,18 +11,26 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from openai import APIStatusError, OpenAIError
 
 from lunia.core.logging import setup_logging
+from lunia.harness import (
+    ConvService,
+    HarnessEngine,
+    HarnessResult,
+    SessionKey,
+    SessionStore,
+)
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import (
-    LLMRequest,
-    LLMResponse,
     Message,
     TextPart,
-    ToolCall,
     ToolDefinition,
     parts_to_text,
+    to_text,
 )
 from lunia.resources.store import ResourceStore
+from lunia.tools.executor import ToolExecutor
+from lunia.tools.models import Tool
+from lunia.tools.registry import ToolRegistry
 
 GET_TIME = ToolDefinition(
     name="get_time",
@@ -30,7 +38,11 @@ GET_TIME = ToolDefinition(
     parameters={
         "type": "object",
         "properties": {
-            "timezone": {"type": "string", "description": "例如 Asia/Shanghai"},
+            "timezone": {
+                "type": "string",
+                "minLength": 1,
+                "description": "例如 Asia/Shanghai",
+            },
         },
         "required": ["timezone"],
         "additionalProperties": False,
@@ -38,100 +50,30 @@ GET_TIME = ToolDefinition(
 )
 
 
-def show_response(label: str, response: LLMResponse) -> None:
-    text = parts_to_text(response.message.content)
-    print(f"{label}文本：\n{text}" if text else f"{label}无文本。")
-    for call in response.message.tool_calls:
-        print(f"工具调用 id={call.id!r} name={call.name!r}")
-        print(f"原始 arguments：\n{call.arguments}")
-    print(f"Token 用量：{response.usage}")
-    print(f"finish_reason：{response.finish_reason}")
-
-
-def get_time_result(call: ToolCall) -> Message:
-    if call.name != GET_TIME.name:
-        raise ValueError(f"未知工具 {call.name!r}")
-
-    raw_arguments = cast(object, call.arguments)
-    if not isinstance(raw_arguments, str):
-        raise ValueError(f"工具调用 id={call.id!r} 的 arguments 不是字符串")
-    arguments = cast(object, json.loads(raw_arguments))
-    if not isinstance(arguments, dict) or arguments.keys() != {"timezone"}:
-        raise ValueError("arguments 必须是仅包含 timezone 的 JSON 对象")
-    timezone = cast(object, arguments["timezone"])
-    if not isinstance(timezone, str) or not timezone.strip():
-        raise ValueError("timezone 必须是非空字符串")
-
+async def get_time(arguments: dict[str, object]) -> str:
+    timezone = cast(str, arguments["timezone"])
     try:
         zone = ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, ValueError) as error:
-        raise ValueError(f"无效的 IANA 时区 {timezone!r}") from error
+    except (ZoneInfoNotFoundError, ValueError):
+        return "无效的 IANA 时区，请使用 Asia/Shanghai 这类时区名称。"
 
-    result = json.dumps(
+    return json.dumps(
         {"timezone": timezone, "time": datetime.now(zone).isoformat(timespec="seconds")}
     )
-    return Message("tool", (TextPart(result),), tool_call_id=call.id)
 
 
-async def run_question(llm: LLMManager, question: str) -> None:
-    messages = [Message("user", (TextPart(question),))]
-    tools = (GET_TIME,)
-    print("发送第一次请求。")
-    first = await llm.complete(LLMRequest("tool", messages, tools=tools))
-    show_response("第一次响应", first)
-    calls = first.message.tool_calls
-
-    if first.finish_reason == "length":
-        print("第一次响应被截断，结束本题。")
-        return
-    if first.finish_reason not in {"stop", "tool_calls"}:
-        print("第一次响应异常结束，结束本题。")
-        return
-    if not calls:
-        if first.finish_reason == "tool_calls":
-            print("第一次响应的 finish_reason 为 tool_calls，但未返回工具调用。")
-        else:
-            print("模型直接返回了文字，本题未发生工具调用。")
-        return
-    if first.finish_reason != "tool_calls":
-        print("第一次响应包含工具调用，但 finish_reason 与之不匹配。")
-        return
-
-    ids: list[object] = [call.id for call in calls]
-    if any(not isinstance(call_id, str) or not call_id.strip() for call_id in ids):
-        print("工具调用缺少有效 ID，结束本题。")
-        return
-    if len(set(ids)) != len(ids):
-        print("工具调用 ID 重复，结束本题。")
-        return
-
-    try:
-        results = [get_time_result(call) for call in calls]
-    except ValueError as error:
-        print(f"工具调用无法执行：{error}")
-        return
-
-    messages.append(first.message)
-    for result in results:
-        print(
-            f"回填 tool_call_id={result.tool_call_id!r}：{parts_to_text(result.content)}"
-        )
-    messages.extend(results)
-
-    print("发送第二次请求。")
-    final = await llm.complete(LLMRequest("tool", messages, tools=tools))
-    show_response("最终响应", final)
-    if final.finish_reason == "length":
-        print("第二次响应被截断，结束本题。")
-    elif final.message.tool_calls:
-        print("第二次响应仍有工具调用，结束本题。")
-    elif (
-        final.finish_reason != "stop"
-        or not parts_to_text(final.message.content).strip()
-    ):
-        print("第二次响应未正常结束并返回完整文本。")
-    else:
-        print("工具结果已回填，第二次响应以文本结束。")
+def show_result(result: HarnessResult) -> None:
+    for message in result.messages:
+        for call in message.tool_calls:
+            print(f"工具调用 id={call.id!r} name={call.name!r}")
+            print(f"原始 arguments：\n{call.arguments}")
+        if message.role == "tool":
+            print(
+                f"回填 tool_call_id={message.tool_call_id!r}：{parts_to_text(message.content)}"
+            )
+    print(f"最终响应：{to_text(result.response.message)}")
+    print(f"完成原因：{result.response.finish_reason}")
+    print(f"本轮累计 Usage：{result.usage}")
 
 
 async def main() -> None:
@@ -157,6 +99,18 @@ async def main() -> None:
             resources=resources,
         )
         _ = cleanup.push_async_callback(llm.close)
+        registry = ToolRegistry()
+        registry.register(Tool(GET_TIME, get_time))
+        tools = registry.definitions()
+        store = SessionStore()
+        harness = ConvService(
+            engine=HarnessEngine(llm, ToolExecutor(registry)),
+            store=store,
+            system_prompt="当用户询问某地当前时间时，使用 get_time 工具查询。",
+            max_turns=10,
+        )
+        key = SessionKey("terminal", "private", "tool")
+        session = store.get_or_create(key)
 
         while True:
             try:
@@ -170,13 +124,25 @@ async def main() -> None:
             if not question:
                 continue
             try:
-                await run_question(llm, question)
+                result = await harness.chat(
+                    key,
+                    Message("user", (TextPart(question),)),
+                    model="tool",
+                    tools=tools,
+                )
             except APIStatusError as error:
                 print(f"API 请求失败，HTTP {error.status_code}。")
             except OpenAIError as error:
                 print(f"API 请求失败，{type(error).__name__}。")
-            except ValueError as error:
-                print(f"请求转换或响应解析失败：{error}")
+            except (ValueError, RuntimeError) as error:
+                print(f"本轮执行失败：{error}")
+            else:
+                show_result(result)
+                roles = " → ".join(
+                    message.role for message in session.turns[-1].messages
+                )
+                print(f"本轮消息顺序：{roles}")
+            print(f"Session Turn 数：{len(session.turns)}")
 
 
 if __name__ == "__main__":

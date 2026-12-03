@@ -63,8 +63,8 @@ class ChatDemo:
 
         try:
             message = Message(role="user", content=(TextPart(text),))
-            response = await self._harness.chat(key, message)
-            content = to_text(response.message)
+            result = await self._harness.chat(key, message)
+            content = to_text(result.response.message)
             if not content:
                 return
 

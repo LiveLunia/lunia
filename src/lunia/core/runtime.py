@@ -14,14 +14,14 @@ from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
-from lunia.harness.conversation import ConvService
-from lunia.harness.engine import HarnessEngine
-from lunia.harness.session import SessionStore
+from lunia.harness import ConvService, HarnessEngine, SessionStore
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 from lunia.resources.store import ResourceStore
+from lunia.tools.executor import ToolExecutor
+from lunia.tools.registry import ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -79,8 +79,9 @@ class Runtime:
 
         # 创建 Harness
         self.session_store = SessionStore()
-
-        self.harness_engine = HarnessEngine(self.llm)
+        self.tool_registry = ToolRegistry()
+        self.tool_executor = ToolExecutor(self.tool_registry)
+        self.harness_engine = HarnessEngine(self.llm, self.tool_executor)
 
         self.harness = ConvService(
             engine=self.harness_engine,

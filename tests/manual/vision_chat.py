@@ -7,14 +7,14 @@ from mimetypes import guess_file_type
 from pathlib import Path
 
 from lunia.core.logging import setup_logging
-from lunia.harness.conversation import ConvService
-from lunia.harness.engine import HarnessEngine
-from lunia.harness.session import SessionKey, SessionStore
+from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import ImagePart, Message, TextPart, to_text
 from lunia.resources.models import FileSource, ResourceSource, URLSource
 from lunia.resources.store import ResourceStore
+from lunia.tools.executor import ToolExecutor
+from lunia.tools.registry import ToolRegistry
 
 
 async def main() -> None:
@@ -54,7 +54,7 @@ async def main() -> None:
         )
         cleanup.push_async_callback(llm.close)
         harness = ConvService(
-            engine=HarnessEngine(llm),
+            engine=HarnessEngine(llm, ToolExecutor(ToolRegistry())),
             store=SessionStore(),
             system_prompt="请根据用户提供的图片回答问题。",
         )
@@ -72,11 +72,11 @@ async def main() -> None:
             text = TextPart(question)
             content = (ImagePart(resource.id), text) if first_turn else (text,)
             message = Message(role="user", content=content)
-            response = await harness.chat(key, message, model="vision")
+            result = await harness.chat(key, message, model="vision")
             first_turn = False
-            print(f"模型：{to_text(response.message)}")
-            print(f"Token 用量：{response.usage}")
-            print(f"完成原因：{response.finish_reason}")
+            print(f"模型：{to_text(result.response.message)}")
+            print(f"Token 用量：{result.usage}")
+            print(f"完成原因：{result.response.finish_reason}")
 
 
 if __name__ == "__main__":

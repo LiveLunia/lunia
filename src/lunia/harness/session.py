@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from lunia.core.events.models import ConversationType
 from lunia.llm.models import Message
 
+from .models import Turn
+
 
 @dataclass(frozen=True, slots=True)
 class SessionKey:
@@ -14,8 +16,14 @@ class SessionKey:
 
 @dataclass(slots=True)
 class Session:
-    messages: list[Message] = field(default_factory=list)
+    turns: list[Turn] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def get_messages(self) -> list[Message]:
+        messages: list[Message] = []
+        for turn in self.turns:
+            messages.extend(turn.messages)
+        return messages
 
 
 class SessionStore:

@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from lunia.harness.session import SessionKey, SessionStore
+from lunia.harness import SessionKey, SessionStore, Turn
 from lunia.llm import Message
 from lunia.llm.models import TextPart
 
@@ -21,14 +21,21 @@ def test_store_creates_and_reuses_session() -> None:
     key = SessionKey("main", "private", "42")
     session = store.get_or_create(key)
 
-    assert session.messages == []
+    assert session.turns == []
+    assert session.get_messages() == []
     assert not session.lock.locked()
     message = Message(role="user", content=(TextPart("hello"),))
-    session.messages.append(message)
+    answer = Message("assistant", (TextPart("reply"),))
+    turn = Turn((message, answer))
+    session.turns.append(turn)
 
     reused = store.get_or_create(replace(key))
     assert reused is session
-    assert reused.messages == [message]
+    assert reused.turns == [turn]
+    messages = reused.get_messages()
+    assert messages == [message, answer]
+    messages.clear()
+    assert reused.get_messages() == [message, answer]
 
 
 @pytest.mark.parametrize(
@@ -47,9 +54,14 @@ def test_sessions_are_isolated_by_each_key_field(other_key: SessionKey) -> None:
 
     assert key != other_key
     assert first is not second
-    assert first.messages is not second.messages
+    assert first.turns is not second.turns
     assert first.lock is not second.lock
-    first.messages.append(
-        Message(role="user", content=(TextPart("only in the first session"),))
+    first.turns.append(
+        Turn(
+            (
+                Message("user", (TextPart("only in the first session"),)),
+                Message("assistant", (TextPart("reply"),)),
+            )
+        )
     )
-    assert second.messages == []
+    assert second.turns == []

@@ -8,7 +8,7 @@ from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
 from lunia.core.events.models import ConversationType
 from lunia.core.runtime import Runtime
-from lunia.harness.session import SessionKey
+from lunia.harness import SessionKey, Turn
 from lunia.llm import LLMRequest, LLMResponse, Message
 from lunia.llm.models import TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
@@ -49,13 +49,18 @@ def test_napcat_events_reach_runtime_consumers(
                     model="deepseek-flash",
                     finish_reason="content_filter" if empty_first_reply else "stop",
                 ),
-                LLMResponse(message=second_assistant, model="deepseek-flash"),
+                LLMResponse(
+                    message=second_assistant,
+                    model="deepseek-flash",
+                    finish_reason="stop",
+                ),
             ]
         )
         monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
         runtime = Runtime(
             napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
         )
+        assert runtime.tool_registry.definitions() == ()
         source = NapCatAdapter("secondary", runtime.bus, source_url, "test-token")
         runtime.register_adapter(source)
         poke_source = runtime.adapter if is_group else source
@@ -149,10 +154,10 @@ def test_napcat_events_reach_runtime_consumers(
         ]
         conversation_id = "10" if is_group else "2"
         key = SessionKey("secondary", conversation_type, conversation_id)
-        assert runtime.session_store.get_or_create(key).messages == [
-            *first_turn,
-            second_user,
-            second_assistant,
+        expected_turns = [Turn(tuple(first_turn))] if first_turn else []
+        assert runtime.session_store.get_or_create(key).turns == [
+            *expected_turns,
+            Turn((second_user, second_assistant)),
         ]
         send_target = {"group_id": "10"} if is_group else {"user_id": "2"}
         assert [call for call in api_calls if call[1] == "send_msg"] == [
@@ -274,6 +279,7 @@ def test_runtime_drains_replies_before_closing_connection(
             return LLMResponse(
                 message=Message(role="assistant", content=(TextPart("排空期间回复"),)),
                 model="deepseek-flash",
+                finish_reason="stop",
             )
 
         async def call_api(

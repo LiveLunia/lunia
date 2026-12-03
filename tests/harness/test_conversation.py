@@ -1,17 +1,27 @@
 import asyncio
-from unittest.mock import Mock, call
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from lunia.harness.conversation import ConvService
-from lunia.harness.engine import HarnessEngine
-from lunia.harness.session import SessionKey, SessionStore
+from lunia.harness import (
+    ConvService,
+    HarnessEngine,
+    HarnessResult,
+    SessionKey,
+    SessionStore,
+    Turn,
+)
 from lunia.llm import LLMManager, LLMRequest, LLMResponse, Message
-from lunia.llm.models import ImagePart, TextPart
+from lunia.llm.models import ImagePart, TextPart, ToolCall, ToolDefinition
+from lunia.tools.executor import ToolExecutor
+from lunia.tools.models import Tool
+from lunia.tools.registry import ToolRegistry
 
 KEY = SessionKey("main", "private", "42")
 SYSTEM_PROMPT = "You are Lunia."
 SYSTEM = Message(role="system", content=(TextPart(SYSTEM_PROMPT),))
+LOOKUP = ToolDefinition("lookup", "Test lookup", {})
 
 
 @pytest.fixture
@@ -19,15 +29,31 @@ def model() -> Mock:
     return Mock(spec=LLMManager)
 
 
-def test_chat_sends_history_without_storing_system_prompt(model: Mock) -> None:
+@pytest.fixture
+def registry() -> ToolRegistry:
+    return ToolRegistry()
+
+
+@pytest.fixture
+def engine(model: Mock, registry: ToolRegistry) -> HarnessEngine:
+    return HarnessEngine(model, ToolExecutor(registry))
+
+
+def text_response(message: Message) -> LLMResponse:
+    return LLMResponse(message, "offline", finish_reason="stop")
+
+
+def test_chat_sends_history_without_storing_system_prompt(
+    model: Mock, engine: HarnessEngine
+) -> None:
     store = SessionStore()
-    harness = ConvService(HarnessEngine(model), store, SYSTEM_PROMPT)
+    harness = ConvService(engine, store, SYSTEM_PROMPT)
     first_assistant = Message(
         role="assistant", content=(TextPart("Hello"), TextPart("!"))
     )
     second_assistant = Message(role="assistant", content=(TextPart("Of course."),))
-    first_response = LLMResponse(message=first_assistant, model="offline")
-    second_response = LLMResponse(message=second_assistant, model="offline")
+    first_response = text_response(first_assistant)
+    second_response = text_response(second_assistant)
     model.complete.side_effect = [first_response, second_response]
     first_user = Message(
         role="user", content=(ImagePart("res_offline"), TextPart("What is this?"))
@@ -35,8 +61,12 @@ def test_chat_sends_history_without_storing_system_prompt(model: Mock) -> None:
     second_user = Message(role="user", content=(TextPart("Remember me?"),))
 
     async def scenario() -> None:
-        assert await harness.chat(KEY, first_user) is first_response
-        assert await harness.chat(KEY, second_user, model="other") is second_response
+        assert await harness.chat(KEY, first_user) == HarnessResult(
+            first_response, (first_assistant,)
+        )
+        assert await harness.chat(KEY, second_user, model="other") == HarnessResult(
+            second_response, (second_assistant,)
+        )
 
     asyncio.run(scenario())
 
@@ -49,94 +79,115 @@ def test_chat_sends_history_without_storing_system_prompt(model: Mock) -> None:
             )
         ),
     ]
-    history = store.get_or_create(KEY).messages
-    assert history == [
-        first_user,
-        first_assistant,
-        second_user,
-        second_assistant,
+    turns = store.get_or_create(KEY).turns
+    assert turns == [
+        Turn((first_user, first_assistant)),
+        Turn((second_user, second_assistant)),
     ]
-    assert history[0] is first_user
-    assert history[1] is first_response.message
-    assert history[3] is second_response.message
 
 
 @pytest.mark.parametrize("max_turns", [0, -1])
-def test_max_turns_must_be_positive(model: Mock, max_turns: int) -> None:
+def test_max_turns_must_be_positive(engine: HarnessEngine, max_turns: int) -> None:
     with pytest.raises(ValueError, match="max_turns must be positive"):
-        ConvService(
-            HarnessEngine(model), SessionStore(), SYSTEM_PROMPT, max_turns=max_turns
-        )
+        ConvService(engine, SessionStore(), SYSTEM_PROMPT, max_turns=max_turns)
 
 
 @pytest.mark.parametrize("value", [True, False, 1.5, "2", None])
-def test_max_turns_rejects_non_integers(model: Mock, value) -> None:
+def test_max_turns_rejects_non_integers(engine: HarnessEngine, value) -> None:
     with pytest.raises(TypeError, match="max_turns"):
-        ConvService(HarnessEngine(model), SessionStore(), SYSTEM_PROMPT, value)
+        ConvService(engine, SessionStore(), SYSTEM_PROMPT, value)
 
 
-def test_chat_trims_whole_turns_and_uses_trimmed_history(model: Mock) -> None:
+def test_chat_trims_whole_turns_and_uses_trimmed_history(
+    model: Mock, engine: HarnessEngine, registry: ToolRegistry
+) -> None:
     store = SessionStore()
-    harness = ConvService(HarnessEngine(model), store, SYSTEM_PROMPT, 2)
-    model.complete.side_effect = [
-        LLMResponse(
-            message=Message(role="assistant", content=(TextPart(f"reply {number}"),)),
-            model="offline",
+    harness = ConvService(engine, store, SYSTEM_PROMPT, 2)
+    registry.register(Tool(LOOKUP, AsyncMock(return_value="tool result")))
+    tools = registry.definitions()
+    turns: list[Turn] = []
+    responses: list[LLMResponse] = []
+    for number in range(1, 5):
+        user = Message("user", (TextPart(f"turn {number}"),))
+        call_id = f"call_{number}"
+        assistant = Message(
+            "assistant", tool_calls=(ToolCall(call_id, "lookup", "{}"),)
         )
-        for number in range(1, 5)
-    ]
+        tool = Message("tool", (TextPart("tool result"),), tool_call_id=call_id)
+        reply = Message("assistant", (TextPart(f"reply {number}"),))
+        turns.append(Turn((user, assistant, tool, reply)))
+        responses.extend(
+            (
+                LLMResponse(assistant, "offline", finish_reason="tool_calls"),
+                text_response(reply),
+            )
+        )
+    requests: list[LLMRequest] = []
+
+    async def complete(request: LLMRequest) -> LLMResponse:
+        requests.append(replace(request, messages=request.messages.copy()))
+        return responses[len(requests) - 1]
+
+    model.complete.side_effect = complete
 
     async def scenario() -> None:
-        for number in range(1, 5):
-            message = Message(role="user", content=(TextPart(f"turn {number}"),))
-            await harness.chat(KEY, message)
+        for turn in turns:
+            result = await harness.chat(KEY, turn.messages[0], tools=tools)
+            assert result.messages == turn.messages[1:]
 
     asyncio.run(scenario())
 
-    assert model.complete.await_args_list[2].args[0].messages == [
-        SYSTEM,
-        Message(role="user", content=(TextPart("turn 1"),)),
-        Message(role="assistant", content=(TextPart("reply 1"),)),
-        Message(role="user", content=(TextPart("turn 2"),)),
-        Message(role="assistant", content=(TextPart("reply 2"),)),
-        Message(role="user", content=(TextPart("turn 3"),)),
+    assert requests[4] == LLMRequest(
+        "chat",
+        [SYSTEM, *turns[0].messages, *turns[1].messages, turns[2].messages[0]],
+        tools=tools,
+    )
+    assert requests[6:] == [
+        LLMRequest(
+            "chat",
+            [SYSTEM, *turns[1].messages, *turns[2].messages, *messages],
+            tools=tools,
+        )
+        for messages in (turns[3].messages[:1], turns[3].messages[:-1])
     ]
-    assert model.complete.await_args_list[3].args[0].messages == [
-        SYSTEM,
-        Message(role="user", content=(TextPart("turn 2"),)),
-        Message(role="assistant", content=(TextPart("reply 2"),)),
-        Message(role="user", content=(TextPart("turn 3"),)),
-        Message(role="assistant", content=(TextPart("reply 3"),)),
-        Message(role="user", content=(TextPart("turn 4"),)),
-    ]
-    assert store.get_or_create(KEY).messages == [
-        Message(role="user", content=(TextPart("turn 3"),)),
-        Message(role="assistant", content=(TextPart("reply 3"),)),
-        Message(role="user", content=(TextPart("turn 4"),)),
-        Message(role="assistant", content=(TextPart("reply 4"),)),
-    ]
+    assert store.get_or_create(KEY).turns == turns[-2:]
 
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["error", "cancelled"])
-def test_interrupted_model_call_leaves_history_and_lock_intact(
-    model: Mock, cancel: bool
+def test_interrupted_model_call_after_tool_execution_leaves_history_and_lock_intact(
+    model: Mock, engine: HarnessEngine, registry: ToolRegistry, cancel: bool
 ) -> None:
     async def scenario() -> None:
         store = SessionStore()
-        harness = ConvService(HarnessEngine(model), store, SYSTEM_PROMPT)
-        response = LLMResponse(
-            message=Message(role="assistant", content=(TextPart("reply"),)),
-            model="offline",
-        )
+        harness = ConvService(engine, store, SYSTEM_PROMPT)
+        handler = AsyncMock(return_value="tool result")
+        registry.register(Tool(LOOKUP, handler))
+        tools = registry.definitions()
+        response = text_response(Message("assistant", (TextPart("reply"),)))
         model.complete.return_value = response
         await harness.chat(KEY, Message("user", (TextPart("first turn"),)))
         session = store.get_or_create(KEY)
-        history = session.messages.copy()
+        history = session.turns.copy()
+        history_messages = session.get_messages()
         generating = asyncio.Event()
         interrupted = Message("user", (TextPart("interrupted turn"),))
         retry = Message("user", (TextPart("retry"),))
 
-        async def interrupt(_request: LLMRequest) -> LLMResponse:
+        assistant = Message(
+            "assistant", tool_calls=(ToolCall("call_1", "lookup", "{}"),)
+        )
+        tool = Message("tool", (TextPart("tool result"),), tool_call_id="call_1")
+
+        async def interrupt(request: LLMRequest) -> LLMResponse:
+            if request.messages[-1] is interrupted:
+                return LLMResponse(assistant, "offline", finish_reason="tool_calls")
+            assert request.messages == [
+                SYSTEM,
+                *history_messages,
+                interrupted,
+                assistant,
+                tool,
+            ]
             if not cancel:
                 raise RuntimeError("model unavailable")
             generating.set()
@@ -146,7 +197,7 @@ def test_interrupted_model_call_leaves_history_and_lock_intact(
         model.complete.side_effect = interrupt
         async with asyncio.timeout(5):
             if cancel:
-                task = asyncio.create_task(harness.chat(KEY, interrupted))
+                task = asyncio.create_task(harness.chat(KEY, interrupted, tools=tools))
                 await generating.wait()
                 assert session.lock.locked()
                 task.cancel()
@@ -154,63 +205,75 @@ def test_interrupted_model_call_leaves_history_and_lock_intact(
                     await task
             else:
                 with pytest.raises(RuntimeError, match="model unavailable"):
-                    await harness.chat(KEY, interrupted)
+                    await harness.chat(KEY, interrupted, tools=tools)
 
-            assert session.messages == history
+            handler.assert_awaited_once_with({})
+            assert session.turns == history
             assert not session.lock.locked()
             model.complete.side_effect = None
-            assert await harness.chat(KEY, retry) is response
+            assert (await harness.chat(KEY, retry)).response is response
 
         model.complete.assert_awaited_with(
-            LLMRequest(model="chat", messages=[SYSTEM, *history, retry])
+            LLMRequest(model="chat", messages=[SYSTEM, *history_messages, retry])
         )
-        assert session.messages == [
-            *history,
-            retry,
-            response.message,
-        ]
+        assert session.turns == [*history, Turn((retry, response.message))]
 
     asyncio.run(scenario())
 
 
-def test_concurrent_requests_to_same_session_run_in_order(model: Mock) -> None:
+def test_same_session_holds_lock_through_tool_execution_and_turn_commit(
+    model: Mock, engine: HarnessEngine, registry: ToolRegistry
+) -> None:
     async def scenario() -> None:
-        harness = ConvService(HarnessEngine(model), SessionStore(), SYSTEM_PROMPT)
-        first_generating = asyncio.Event()
+        store = SessionStore()
+        harness = ConvService(engine, store, SYSTEM_PROMPT)
+        tool_started = asyncio.Event()
         second_started = asyncio.Event()
-        release_first = asyncio.Event()
+        release_tool = asyncio.Event()
         first_user = Message(role="user", content=(TextPart("first"),))
         second_user = Message(role="user", content=(TextPart("second"),))
-        first_response = LLMResponse(
-            message=Message(role="assistant", content=(TextPart("first reply"),)),
-            model="offline",
+        first_response = text_response(Message("assistant", (TextPart("first reply"),)))
+        second_response = text_response(
+            Message("assistant", (TextPart("second reply"),))
         )
-        second_response = LLMResponse(
-            message=Message(role="assistant", content=(TextPart("second reply"),)),
-            model="offline",
+        assistant = Message(
+            "assistant", tool_calls=(ToolCall("call_1", "lookup", "{}"),)
         )
+        tool = Message("tool", (TextPart("tool result"),), tool_call_id="call_1")
+
+        async def lookup(_arguments: dict[str, object]) -> str:
+            tool_started.set()
+            await release_tool.wait()
+            return "tool result"
+
+        registry.register(Tool(LOOKUP, lookup))
 
         async def complete(request: LLMRequest) -> LLMResponse:
             if request.messages[-1] == first_user:
-                first_generating.set()
-                await release_first.wait()
+                return LLMResponse(assistant, "offline", finish_reason="tool_calls")
+            if request.messages[-1] == tool:
                 return first_response
             return second_response
 
-        async def chat_second() -> LLMResponse:
+        async def chat_second() -> HarnessResult:
             second_started.set()
             return await harness.chat(KEY, second_user)
 
         model.complete.side_effect = complete
         async with asyncio.timeout(5):
-            first = asyncio.create_task(harness.chat(KEY, first_user))
-            await first_generating.wait()
+            first = asyncio.create_task(
+                harness.chat(KEY, first_user, tools=registry.definitions())
+            )
+            await tool_started.wait()
             second = asyncio.create_task(chat_second())
             await second_started.wait()
             model.complete.assert_awaited_once()
             assert not second.done()
-            release_first.set()
-            assert await asyncio.gather(first, second) == [
+            assert store.get_or_create(KEY).turns == []
+            release_tool.set()
+            assert [
+                result.response for result in await asyncio.gather(first, second)
+            ] == [
                 first_response,
                 second_response,
             ]
@@ -221,6 +284,8 @@ def test_concurrent_requests_to_same_session_run_in_order(model: Mock) -> None:
                 messages=[
                     SYSTEM,
                     first_user,
+                    assistant,
+                    tool,
                     first_response.message,
                     second_user,
                 ],
@@ -231,10 +296,10 @@ def test_concurrent_requests_to_same_session_run_in_order(model: Mock) -> None:
 
 
 def test_different_sessions_can_call_model_concurrently(
-    model: Mock,
+    model: Mock, engine: HarnessEngine
 ) -> None:
     async def scenario() -> None:
-        harness = ConvService(HarnessEngine(model), SessionStore(), SYSTEM_PROMPT)
+        harness = ConvService(engine, SessionStore(), SYSTEM_PROMPT)
         other_key = SessionKey("main", "private", "43")
         first_generating = asyncio.Event()
         second_generating = asyncio.Event()
@@ -250,10 +315,7 @@ def test_different_sessions_can_call_model_concurrently(
             )
             entered.set()
             await release_model.wait()
-            return LLMResponse(
-                message=Message(role="assistant", content=(TextPart("reply"),)),
-                model="offline",
-            )
+            return text_response(Message("assistant", (TextPart("reply"),)))
 
         model.complete.side_effect = complete
         async with asyncio.timeout(5):
