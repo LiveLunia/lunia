@@ -1,7 +1,7 @@
 from lunia.llm.models import LLMRequest, Message, TextPart, ToolDefinition
 
 from .engine import HarnessEngine
-from .models import HarnessResult, Turn
+from .models import HarnessResult, StreamHandler, Turn
 from .session import SessionKey, SessionStore
 
 
@@ -29,6 +29,9 @@ class ConvService:
         message: Message,
         model: str = "chat",
         tools: tuple[ToolDefinition, ...] = (),
+        *,
+        stream: bool = False,
+        on_event: StreamHandler | None = None,
     ) -> HarnessResult:
         session = self._store.get_or_create(key)
 
@@ -44,7 +47,11 @@ class ConvService:
                 messages=messages,
                 tools=tools,
             )
-            result = await self._engine.run(request)
+            result = await self._engine.run(
+                request,
+                stream=stream,
+                on_event=on_event,
+            )
 
             turn = Turn(
                 messages=(message, *result.messages),

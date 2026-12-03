@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import AsyncGenerator
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -13,7 +14,17 @@ from lunia.harness import (
     Turn,
 )
 from lunia.llm import LLMManager, LLMRequest, LLMResponse, Message
-from lunia.llm.models import ImagePart, TextPart, ToolCall, ToolDefinition
+from lunia.llm.models import (
+    ImagePart,
+    StreamEnd,
+    StreamEvent,
+    TextDelta,
+    TextPart,
+    ToolCall,
+    ToolCallDelta,
+    ToolDefinition,
+    parts_to_text,
+)
 from lunia.tools.executor import ToolExecutor
 from lunia.tools.models import Tool
 from lunia.tools.registry import ToolRegistry
@@ -98,8 +109,9 @@ def test_max_turns_rejects_non_integers(engine: HarnessEngine, value) -> None:
         ConvService(engine, SessionStore(), SYSTEM_PROMPT, value)
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_chat_trims_whole_turns_and_uses_trimmed_history(
-    model: Mock, engine: HarnessEngine, registry: ToolRegistry
+    model: Mock, engine: HarnessEngine, registry: ToolRegistry, stream: bool
 ) -> None:
     store = SessionStore()
     harness = ConvService(engine, store, SYSTEM_PROMPT, 2)
@@ -124,15 +136,29 @@ def test_chat_trims_whole_turns_and_uses_trimmed_history(
         )
     requests: list[LLMRequest] = []
 
-    async def complete(request: LLMRequest) -> LLMResponse:
+    def next_response(request: LLMRequest) -> LLMResponse:
         requests.append(replace(request, messages=request.messages.copy()))
         return responses[len(requests) - 1]
 
-    model.complete.side_effect = complete
+    async def stream_response(request: LLMRequest) -> AsyncGenerator[StreamEvent]:
+        response = next_response(request)
+        for index, tool_call in enumerate(response.message.tool_calls):
+            yield ToolCallDelta(
+                index, tool_call.id, tool_call.name, tool_call.arguments
+            )
+        if response.message.content:
+            yield TextDelta(parts_to_text(response.message.content))
+        assert response.finish_reason is not None
+        yield StreamEnd(response.model, response.finish_reason, response.usage)
+
+    model.complete.side_effect = next_response
+    model.stream.side_effect = stream_response
 
     async def scenario() -> None:
         for turn in turns:
-            result = await harness.chat(KEY, turn.messages[0], tools=tools)
+            result = await harness.chat(
+                KEY, turn.messages[0], tools=tools, stream=stream
+            )
             assert result.messages == turn.messages[1:]
 
     asyncio.run(scenario())

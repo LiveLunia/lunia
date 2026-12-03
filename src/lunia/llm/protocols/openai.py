@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import re
+from collections.abc import AsyncGenerator
 from time import perf_counter
 
 from openai import AsyncOpenAI, omit
@@ -19,15 +20,19 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 
-from lunia.core.logging import get_logger
+from lunia.core.logging import get_opt_in_debug_logger
 from lunia.llm.models import (
     ContentPart,
     FilePart,
     ImagePart,
     LLMResponse,
     Message,
+    StreamEnd,
+    StreamEvent,
+    TextDelta,
     TextPart,
     ToolCall,
+    ToolCallDelta,
     ToolDefinition,
     Usage,
     parts_to_text,
@@ -36,7 +41,7 @@ from lunia.llm.models import (
 from lunia.resources.models import FileSource, URLSource
 from lunia.resources.store import ResourceStore
 
-logger = get_logger(__name__)
+logger = get_opt_in_debug_logger(__name__)
 
 
 def _image_url_for_log(url: str) -> str:
@@ -71,6 +76,31 @@ def _messages_for_log(
             message["content"] = parts
         preview.append(message)
     return preview
+
+
+def _log_request(
+    model: str,
+    max_tokens: int | None,
+    payload: list[ChatCompletionMessageParam],
+    tools: list[ChatCompletionFunctionToolParam] | None,
+    *,
+    stream: bool = False,
+) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+
+    preview: dict[str, object] = {"messages": _messages_for_log(payload)}
+    if tools is not None:
+        preview["tools"] = tools
+    if stream:
+        preview["stream"] = True
+        preview["stream_options"] = {"include_usage": True}
+    logger.debug(
+        "LLM 请求 model=%s max_tokens=%s\n%s",
+        model,
+        max_tokens,
+        json.dumps(preview, ensure_ascii=False, indent=2),
+    )
 
 
 async def to_image_url(
@@ -346,16 +376,7 @@ class OpenAICompatibleClient:
     ) -> LLMResponse:
         payload = await to_openai_messages(messages, self._resources)
         tool_payload = to_openai_tools(tools) if tools else None
-        if logger.isEnabledFor(logging.DEBUG):
-            preview: dict[str, object] = {"messages": _messages_for_log(payload)}
-            if tool_payload is not None:
-                preview["tools"] = tool_payload
-            logger.debug(
-                "LLM 请求 model=%s max_tokens=%s\n%s",
-                model,
-                max_tokens,
-                json.dumps(preview, ensure_ascii=False, indent=2),
-            )
+        _log_request(model, max_tokens, payload, tool_payload)
         started = perf_counter()
         response = await self._client.chat.completions.create(
             model=model,
@@ -399,17 +420,116 @@ class OpenAICompatibleClient:
             )
 
         logger.info(
-            "LLM 请求 model=%s response_model=%s usage=%s elapsed=%.3fs",
+            "LLM 请求 model=%s response_model=%s usage=%s elapsed=%.3fs finish_reason=%s",
             model,
             response.model,
             usage,
             elapsed,
+            finish_reason,
         )
         return LLMResponse(
             message=message,
             model=response.model,
             usage=usage,
             finish_reason=finish_reason,
+        )
+
+    async def stream(
+        self,
+        model: str,
+        messages: list[Message],
+        max_tokens: int | None = None,
+        tools: tuple[ToolDefinition, ...] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        """发起流式模型请求，持续返回标准化增量事件。"""
+
+        payload = await to_openai_messages(messages, self._resources)
+        tool_payload = to_openai_tools(tools) if tools else None
+        _log_request(model, max_tokens, payload, tool_payload, stream=True)
+
+        started = perf_counter()
+        stream = await self._client.chat.completions.create(
+            model=model,
+            messages=payload,
+            max_tokens=max_tokens,
+            tools=tool_payload if tool_payload is not None else omit,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+
+        response_model = model
+        finish_reason: str | None = None
+        usage: Usage | None = None
+        async with stream:
+            async for chunk in stream:
+                response_model = chunk.model or response_model
+
+                if chunk.usage is not None:
+                    usage = Usage(
+                        input_tokens=chunk.usage.prompt_tokens,
+                        output_tokens=chunk.usage.completion_tokens,
+                        total_tokens=chunk.usage.total_tokens,
+                    )
+
+                if not chunk.choices:
+                    continue
+
+                choice = chunk.choices[0]
+                delta = choice.delta
+                reason = choice.finish_reason
+
+                if reason == "function_call" or (
+                    delta is not None and delta.function_call is not None
+                ):
+                    raise ValueError("不支持旧版工具调用协议")
+
+                if finish_reason is not None:
+                    if reason is not None:
+                        raise ValueError("流式响应重复返回 finish_reason")
+                    if delta is not None and (delta.content or delta.tool_calls):
+                        raise ValueError("流式响应结束后收到额外增量")
+                    continue
+
+                if reason is not None:
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError("流式响应缺少有效的 finish_reason")
+                    finish_reason = reason
+
+                if delta is None:
+                    continue
+
+                if delta.content:
+                    yield TextDelta(text=delta.content)
+
+                for call in delta.tool_calls or []:
+                    if call.type not in ("function", None):
+                        raise ValueError(f"不支持的工具类型: {call.type!r}")
+                    function = call.function
+                    name = function.name if function is not None else None
+                    arguments = function.arguments if function is not None else None
+
+                    yield ToolCallDelta(
+                        index=call.index,
+                        id=call.id,
+                        name=name,
+                        arguments=arguments,
+                    )
+
+        if finish_reason is None:
+            raise ValueError("流式响应缺少有效的 finish_reason")
+
+        logger.info(
+            "LLM 流式请求 model=%s response_model=%s finish_reason=%s usage=%s elapsed=%.3fs",
+            model,
+            response_model,
+            finish_reason,
+            usage,
+            perf_counter() - started,
+        )
+        yield StreamEnd(
+            model=response_model,
+            finish_reason=finish_reason,
+            usage=usage,
         )
 
     async def close(self) -> None:

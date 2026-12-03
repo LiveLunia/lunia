@@ -82,3 +82,32 @@ class LLMResponse:
     model: str
     usage: Usage | None = None
     finish_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    """模型生成的文本增量。"""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallDelta:
+    """尚未聚合完成的工具调用片段。"""
+
+    index: int
+    id: str | None = None
+    name: str | None = None
+    arguments: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEnd:
+    """流式响应正常接收结束后的元数据。"""
+
+    model: str
+    finish_reason: str
+    usage: Usage | None = None
+
+
+type StreamEvent = TextDelta | ToolCallDelta | StreamEnd

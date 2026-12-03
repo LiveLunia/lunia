@@ -1,7 +1,9 @@
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from lunia.llm.config import ModelConfig, ProviderConfig
-from lunia.llm.models import LLMRequest, LLMResponse
+from lunia.llm.models import LLMRequest, LLMResponse, StreamEvent
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.resources.store import ResourceStore
 
@@ -26,20 +28,30 @@ class LLMManager:
         }
         self._closed = False
 
-    async def complete(
+    def _resolve(
         self,
-        request: LLMRequest,
-    ) -> LLMResponse:
+        model: str,
+    ) -> tuple[ModelConfig, OpenAICompatibleClient]:
+        """根据模型别名查找模型配置与协议客户端。"""
         if self._closed:
             raise RuntimeError("LLMManager 已关闭")
 
-        config = self._models.get(request.model)
+        config = self._models.get(model)
         if config is None:
-            raise LookupError(f"未知模型别名: {request.model}")
+            raise LookupError(f"未知模型别名: {model}")
 
         client = self._clients.get(config.provider)
         if client is None:
             raise LookupError(f"未知 LLM Provider: {config.provider}")
+
+        return config, client
+
+    async def complete(
+        self,
+        request: LLMRequest,
+    ) -> LLMResponse:
+        """执行非流式模型请求。"""
+        config, client = self._resolve(request.model)
 
         return await client.complete(
             model=config.model_id,
@@ -47,6 +59,24 @@ class LLMManager:
             max_tokens=request.max_tokens,
             tools=request.tools,
         )
+
+    async def stream(
+        self,
+        request: LLMRequest,
+    ) -> AsyncGenerator[StreamEvent]:
+        """执行流式模型请求，转发协议层的增量事件。"""
+        config, client = self._resolve(request.model)
+
+        events = client.stream(
+            model=config.model_id,
+            messages=request.messages,
+            max_tokens=request.max_tokens,
+            tools=request.tools,
+        )
+
+        async with aclosing(events):
+            async for event in events:
+                yield event
 
     async def close(self) -> None:
         if self._closed:

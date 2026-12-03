@@ -42,18 +42,18 @@ class LuniaFormatter(logging.Formatter):
 def setup_logging() -> None:
     """初始化 Lunia 日志系统."""
     logger = logging.getLogger("lunia")
-    logger.setLevel(logging.DEBUG)
     logger.propagate = False
 
     if logger.handlers:
         return
 
     debug = os.getenv("LUNIA_DEBUG") == "1"
-    logging.getLogger("lunia.llm.protocols.openai").setLevel(
-        logging.DEBUG if debug else logging.INFO
-    )
+    file_enabled = os.getenv("LUNIA_FILE_LOG") != "0"
+    console_level = logging.DEBUG if debug else logging.INFO
+    logger.setLevel(logging.DEBUG if file_enabled else console_level)
+
     console = logging.StreamHandler()
-    console.setLevel(logging.DEBUG if debug else logging.INFO)
+    console.setLevel(console_level)
     console_formatter = LuniaFormatter(
         fmt="%(levelname)s %(asctime)s.%(msecs)03d [%(name)s] %(message)s",
         datefmt="%H:%M:%S",
@@ -61,7 +61,7 @@ def setup_logging() -> None:
     console.setFormatter(console_formatter)
     logger.addHandler(console)
 
-    if os.getenv("LUNIA_FILE_LOG") == "0":
+    if not file_enabled:
         return
 
     log_dir = Path("logs")
@@ -71,6 +71,13 @@ def setup_logging() -> None:
         encoding="utf-8",
     )
     file_handler.setLevel(logging.DEBUG)
+    if not debug:
+        file_handler.addFilter(
+            lambda record: (
+                record.levelno >= logging.INFO
+                or not getattr(record, "lunia_debug_only", False)
+            )
+        )
     file_handler_formatter = logging.Formatter(
         fmt="%(levelname)-8s %(asctime)s.%(msecs)03d [%(name)s] %(message)s",
         datefmt="%y-%m-%d %H:%M:%S",
@@ -81,5 +88,9 @@ def setup_logging() -> None:
 
 def get_logger(name: str) -> logging.Logger:
     """获取 Lunia 模块 Logger."""
-    logger = logging.getLogger(name)
-    return logger
+    return logging.getLogger(name)
+
+
+def get_opt_in_debug_logger(name: str) -> logging.LoggerAdapter[logging.Logger]:
+    """获取仅在 LUNIA_DEBUG=1 时输出 DEBUG 的模块 Logger。"""
+    return logging.LoggerAdapter(get_logger(name), {"lunia_debug_only": True})

@@ -1,6 +1,9 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from lunia.llm.models import LLMResponse, Message, Usage
+from lunia.llm.models import LLMResponse, Message, StreamEvent, Usage
+
+type StreamHandler = Callable[[StreamEvent], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)

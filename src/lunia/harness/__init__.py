@@ -1,6 +1,6 @@
 from .conversation import ConvService
 from .engine import HarnessEngine
-from .models import HarnessResult, Turn
+from .models import HarnessResult, StreamHandler, Turn
 from .session import Session, SessionKey, SessionStore
 
 __all__ = [
@@ -10,5 +10,6 @@ __all__ = [
     "Session",
     "SessionKey",
     "SessionStore",
+    "StreamHandler",
     "Turn",
 ]

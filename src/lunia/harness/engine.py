@@ -1,10 +1,15 @@
+from contextlib import aclosing
 from dataclasses import replace
 
+from lunia.core.logging import get_opt_in_debug_logger
 from lunia.llm import LLMManager
-from lunia.llm.models import LLMRequest, Message, Usage
+from lunia.llm.aggregator import StreamAggregator
+from lunia.llm.models import LLMRequest, LLMResponse, Message, Usage
 from lunia.tools.executor import ToolExecutor
 
-from .models import HarnessResult
+from .models import HarnessResult, StreamHandler
+
+logger = get_opt_in_debug_logger(__name__)
 
 
 def add_usage(left: Usage, right: Usage) -> Usage:
@@ -32,7 +37,38 @@ class HarnessEngine:
         self._executor = executor
         self._max_steps = max_steps
 
-    async def run(self, request: LLMRequest) -> HarnessResult:
+    async def _invoke(
+        self,
+        request: LLMRequest,
+        stream: bool,
+        on_event: StreamHandler | None = None,
+    ) -> LLMResponse:
+        """执行一次模型请求，统一返回完整响应。"""
+
+        if not stream:
+            return await self._llm.complete(request)
+
+        aggregator = StreamAggregator()
+        events = self._llm.stream(request)
+
+        async with aclosing(events):
+            async for event in events:
+                aggregator.feed(event)
+
+                if on_event is not None:
+                    await on_event(event)
+
+        response = aggregator.build()
+        logger.debug("LLM 流式响应 %r", response)
+        return response
+
+    async def run(
+        self,
+        request: LLMRequest,
+        *,
+        stream: bool = False,
+        on_event: StreamHandler | None = None,
+    ) -> HarnessResult:
         messages = list(request.messages)
         generated: list[Message] = []
         allowed_tools = frozenset(tool.name for tool in request.tools)
@@ -48,8 +84,11 @@ class HarnessEngine:
                 request,
                 messages=messages,
             )
-            response = await self._llm.complete(current_request)
-
+            response = await self._invoke(
+                current_request,
+                stream=stream,
+                on_event=on_event,
+            )
             if usage is not None and response.usage is not None:
                 usage = add_usage(usage, response.usage)
             else:
