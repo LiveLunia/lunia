@@ -84,6 +84,9 @@ async def run_question(llm: LLMManager, question: str) -> None:
     if first.finish_reason == "length":
         print("第一次响应被截断，结束本题。")
         return
+    if first.finish_reason not in {"stop", "tool_calls"}:
+        print("第一次响应异常结束，结束本题。")
+        return
     if not calls:
         if first.finish_reason == "tool_calls":
             print("第一次响应的 finish_reason 为 tool_calls，但未返回工具调用。")

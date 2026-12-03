@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "httpx>=0.29.0",
+    "jsonschema>=4.26.0",
     "openai>=3.55.1",
     "websockets>=17.4",
 ]

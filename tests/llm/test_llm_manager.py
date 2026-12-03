@@ -183,13 +183,21 @@ def test_close_finishes_before_propagating_cancellation(
         ("cancelled", asyncio.CancelledError, None),
         ("truncated_text", None, None),
         ("truncated_tool_arguments", None, None),
-        ("truncated_empty", ValueError, "没有有效内容"),
-        ("stop_with_tool_calls", None, None),
-        ("tool_calls_without_calls", None, None),
-        ("missing_tool_call_id", None, None),
-        ("empty_tool_call_id", None, None),
-        ("duplicate_tool_call_ids", None, None),
+        ("truncated_empty", None, None),
+        ("filtered_empty", None, None),
+        ("filtered_tool_calls", None, None),
+        ("provider_terminal", None, None),
+        ("stop_with_tool_calls", ValueError, "stop.*工具调用"),
+        ("tool_calls_without_calls", ValueError, "tool_calls.*未返回工具调用"),
+        ("missing_tool_call_id", ValueError, "ToolCall ID 必须"),
+        ("empty_tool_call_id", ValueError, "ToolCall ID 必须"),
+        ("whitespace_tool_call_id", ValueError, "ToolCall ID 必须"),
+        ("non_string_tool_call_id", ValueError, "ToolCall ID 必须"),
+        ("duplicate_tool_call_ids", ValueError, "ToolCall ID 重复"),
+        ("missing_finish_reason", ValueError, "有效的 finish_reason"),
+        ("blank_finish_reason", ValueError, "有效的 finish_reason"),
         ("function_call", ValueError, "拒绝旧版工具协议"),
+        ("truncated_function_call", ValueError, "拒绝旧版工具协议"),
         ("function_call_finish_reason", ValueError, "不支持旧版工具调用协议"),
         ("custom_tool", ValueError, "携带非法字段"),
         ("no_choices", ValueError, "未返回任何候选结果"),
@@ -206,22 +214,33 @@ def test_chat_completions_request_and_error_propagation(
     caplog.set_level("DEBUG", logger="lunia.llm.protocols.openai")
     requests: list[httpx2.Request] = []
     response_text = " 离线回复\n"
-    finish_reason = "stop"
+    finish_reason: str | None = "stop"
     if outcome.startswith("truncated_"):
         finish_reason = "length"
+    elif outcome.startswith("filtered_"):
+        finish_reason = "content_filter"
+    elif outcome == "provider_terminal":
+        finish_reason = "provider_blocked"
     elif outcome in {
         "tool_calls_without_calls",
         "missing_tool_call_id",
         "empty_tool_call_id",
+        "whitespace_tool_call_id",
+        "non_string_tool_call_id",
         "duplicate_tool_call_ids",
+        "custom_tool",
     }:
         finish_reason = "tool_calls"
     elif outcome == "function_call_finish_reason":
         finish_reason = "function_call"
+    elif outcome == "missing_finish_reason":
+        finish_reason = None
+    elif outcome == "blank_finish_reason":
+        finish_reason = " "
 
     response_content = (
         None
-        if outcome in {"truncated_empty", "truncated_tool_arguments"}
+        if outcome in {"truncated_empty", "truncated_tool_arguments", "filtered_empty"}
         else response_text
     )
     response_message: dict[str, object] = {
@@ -230,10 +249,14 @@ def test_chat_completions_request_and_error_propagation(
     }
     arguments = '{"query":' if outcome == "truncated_tool_arguments" else "{}"
     call_ids = {
-        "truncated_tool_arguments": ("call_1",),
+        "truncated_tool_arguments": (None,),
+        "filtered_tool_calls": ("call_1",),
+        "provider_terminal": ("call_1",),
         "stop_with_tool_calls": ("call_1",),
         "missing_tool_call_id": (None,),
         "empty_tool_call_id": ("",),
+        "whitespace_tool_call_id": (" \t\n",),
+        "non_string_tool_call_id": (123,),
         "duplicate_tool_call_ids": ("call_1", "call_1"),
     }.get(outcome, ())
     if call_ids:
@@ -247,7 +270,7 @@ def test_chat_completions_request_and_error_propagation(
                 raw_call["id"] = call_id
             calls.append(raw_call)
         response_message["tool_calls"] = calls
-    if outcome == "function_call":
+    if outcome in {"function_call", "truncated_function_call"}:
         response_message["function_call"] = {"name": "lookup", "arguments": "{}"}
     if outcome == "custom_tool":
         response_message["tool_calls"] = [
@@ -283,7 +306,11 @@ def test_chat_completions_request_and_error_propagation(
                 else [
                     {
                         "index": 0,
-                        "finish_reason": finish_reason,
+                        **(
+                            {"finish_reason": finish_reason}
+                            if finish_reason is not None
+                            else {}
+                        ),
                         "message": response_message,
                     }
                 ],
@@ -329,10 +356,7 @@ def test_chat_completions_request_and_error_propagation(
                     if response_content is not None
                     else ()
                 )
-                assert [
-                    (call.id, call.name, call.arguments)
-                    for call in result.message.tool_calls
-                ] == [(call_id, "lookup", arguments) for call_id in call_ids]
+                assert result.message.tool_calls == ()
                 assert result.model == "offline-model-version"
                 assert result.usage == Usage(
                     input_tokens=7, output_tokens=4, total_tokens=11
@@ -544,6 +568,7 @@ _TOOL_CALL = ToolCall("call_1", "lookup", "{}")
         (Message("assistant", tool_call_id="call_1"), "assistant 携带非法字段"),
         (Message("assistant"), "assistant 消息没有有效内容"),
         (Message("assistant", (TextPart(" \n"),)), "assistant 消息没有有效内容"),
+        (Message("assistant", tool_calls=(_TOOL_CALL,)), "缺少工具结果"),
         (Message("tool", (TextPart("result"),)), "tool 未携带有效字段"),
         (
             Message("tool", (TextPart("result"),), tool_call_id=""),

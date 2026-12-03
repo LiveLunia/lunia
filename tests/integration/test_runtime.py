@@ -15,18 +15,25 @@ from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.resources.models import BytesSource
 
 
-@pytest.mark.parametrize("conversation_type", ["group", "private"])
+@pytest.mark.parametrize(
+    ("conversation_type", "empty_first_reply"),
+    [("group", False), ("private", False), ("private", True)],
+    ids=["group", "private", "empty-filtered-reply"],
+)
 def test_napcat_events_reach_runtime_consumers(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     conversation_type: ConversationType,
+    empty_first_reply: bool,
 ) -> None:
     logger_name = "lunia.demo.chat_events"
     caplog.set_level(logging.INFO, logger=logger_name)
     is_group = conversation_type == "group"
     text = "Hello Lunia" if is_group else "Hello from private chat"
     follow_up = "Lunia, remember me?"
-    first_reply_parts = (TextPart("离线模型"), TextPart("回复"))
+    first_reply_parts = (
+        () if empty_first_reply else (TextPart("离线模型"), TextPart("回复"))
+    )
     first_reply = "离线模型回复"
     second_reply = "离线模型再次回复"
     first_assistant = Message(role="assistant", content=first_reply_parts)
@@ -37,7 +44,11 @@ def test_napcat_events_reach_runtime_consumers(
     async def scenario() -> None:
         complete = AsyncMock(
             side_effect=[
-                LLMResponse(message=first_assistant, model="deepseek-flash"),
+                LLMResponse(
+                    message=first_assistant,
+                    model="deepseek-flash",
+                    finish_reason="content_filter" if empty_first_reply else "stop",
+                ),
                 LLMResponse(message=second_assistant, model="deepseek-flash"),
             ]
         )
@@ -119,17 +130,15 @@ def test_napcat_events_reach_runtime_consumers(
         system = Message(
             role="system", content=(TextPart("你是小鸽子，一个自然可爱的虚拟角色。"),)
         )
-        first_turn = [
-            Message(role="user", content=(TextPart(text),)),
-            first_assistant,
-        ]
+        first_user = Message(role="user", content=(TextPart(text),))
+        first_turn = [] if empty_first_reply else [first_user, first_assistant]
         second_user = Message(role="user", content=(TextPart(follow_up),))
         assert [call.kwargs for call in complete.await_args_list] == [
             {
                 "model": "deepseek-flash",
                 "max_tokens": None,
                 "tools": (),
-                "messages": [system, first_turn[0]],
+                "messages": [system, first_user],
             },
             {
                 "model": "deepseek-flash",
@@ -157,7 +166,9 @@ def test_napcat_events_reach_runtime_consumers(
                 },
                 10.0,
             )
-            for reply in (first_reply, second_reply)
+            for reply in (
+                [second_reply] if empty_first_reply else [first_reply, second_reply]
+            )
         ]
         poke_params = (
             {"group_id": "10", "user_id": "2"} if is_group else {"user_id": "2"}

@@ -163,15 +163,25 @@ def to_openai_tools(
     return result
 
 
+def _record_tool_call_id(call_id: object, seen: set[str]) -> str:
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ValueError("ToolCall ID 必须为非空、非纯空白字符串")
+    if call_id in seen:
+        raise ValueError(f"同批 ToolCall ID 重复: {call_id!r}")
+    seen.add(call_id)
+    return call_id
+
+
 def to_openai_tool_calls(
     calls: tuple[ToolCall, ...],
 ) -> list[ChatCompletionMessageFunctionToolCallParam]:
     result: list[ChatCompletionMessageFunctionToolCallParam] = []
+    seen: set[str] = set()
 
     for call in calls:
         result.append(
             ChatCompletionMessageFunctionToolCallParam(
-                id=call.id,
+                id=_record_tool_call_id(call.id, seen),
                 type="function",
                 function={
                     "name": call.name,
@@ -188,8 +198,12 @@ async def to_openai_messages(
     resources: ResourceStore,
 ) -> list[ChatCompletionMessageParam]:
     result: list[ChatCompletionMessageParam] = []
+    pending_tool_ids: set[str] = set()
 
     for message in messages:
+        if pending_tool_ids and message.role != "tool":
+            raise ValueError(f"工具结果尚未齐全，不能插入 {message.role} 消息")
+
         match message.role:
             case "system":
                 result.append(
@@ -224,7 +238,9 @@ async def to_openai_messages(
                 )
 
                 if calls:
-                    assistant["tool_calls"] = to_openai_tool_calls(calls)
+                    tool_calls = to_openai_tool_calls(calls)
+                    assistant["tool_calls"] = tool_calls
+                    pending_tool_ids = {call["id"] for call in tool_calls}
 
                 if not content.strip() and not calls:
                     raise ValueError("assistant 消息没有有效内容")
@@ -232,26 +248,39 @@ async def to_openai_messages(
                 result.append(assistant)
 
             case "tool":
-                if not message.tool_call_id:
+                tool_call_id = message.tool_call_id
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                     raise ValueError("tool 未携带有效字段")
                 if message.tool_calls:
                     raise ValueError("tool 携带非法字段")
+                if tool_call_id not in pending_tool_ids:
+                    raise ValueError(
+                        f"tool_call_id={tool_call_id!r} 没有对应的待回填调用"
+                    )
+                pending_tool_ids.remove(tool_call_id)
 
                 result.append(
                     ChatCompletionToolMessageParam(
                         role="tool",
-                        tool_call_id=message.tool_call_id,
+                        tool_call_id=tool_call_id,
                         content=parts_to_text(message.content),
                     )
                 )
+
+    if pending_tool_ids:
+        raise ValueError(f"缺少工具结果: {sorted(pending_tool_ids)!r}")
 
     return result
 
 
 def from_openai_message(
     message: ChatCompletionMessage,
+    *,
+    finish_reason: str | None = None,
 ) -> Message:
-    if message.function_call:
+    if finish_reason == "function_call":
+        raise ValueError("不支持旧版工具调用协议")
+    if message.function_call is not None:
         raise ValueError("拒绝旧版工具协议")
 
     content = (
@@ -259,13 +288,23 @@ def from_openai_message(
         if message.content and message.content.strip()
         else ()
     )
+    if finish_reason is not None and finish_reason not in {"stop", "tool_calls"}:
+        # 异常终态的工具字段可能不完整，仅保留文本。原始字段由 DEBUG 记录。
+        return Message("assistant", content)
+
+    if finish_reason == "stop" and message.tool_calls:
+        raise ValueError("finish_reason 为 stop，但响应包含工具调用")
+    if finish_reason == "tool_calls" and not message.tool_calls:
+        raise ValueError("finish_reason 为 tool_calls，但响应未返回工具调用")
+
     calls: list[ToolCall] = []
+    seen: set[str] = set()
     for call in message.tool_calls or []:
         if call.type != "function":
             raise ValueError("携带非法字段")
         calls.append(
             ToolCall(
-                id=call.id,
+                id=_record_tool_call_id(call.id, seen),
                 name=call.function.name,
                 arguments=call.function.arguments,
             )
@@ -346,10 +385,10 @@ class OpenAICompatibleClient:
                     indent=2,
                 ),
             )
-        if choice.finish_reason == "function_call":
-            raise ValueError("不支持旧版工具调用协议")
-
-        message = from_openai_message(choice.message)
+        finish_reason = choice.finish_reason
+        if not isinstance(finish_reason, str) or not finish_reason.strip():
+            raise ValueError("LLM 未返回有效的 finish_reason")
+        message = from_openai_message(choice.message, finish_reason=finish_reason)
 
         usage = None
         if response.usage is not None:
@@ -370,7 +409,7 @@ class OpenAICompatibleClient:
             message=message,
             model=response.model,
             usage=usage,
-            finish_reason=choice.finish_reason,
+            finish_reason=finish_reason,
         )
 
     async def close(self) -> None:

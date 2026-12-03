@@ -64,12 +64,15 @@ class ChatDemo:
         try:
             message = Message(role="user", content=(TextPart(text),))
             response = await self._harness.chat(key, message)
+            content = to_text(response.message)
+            if not content:
+                return
 
             action = SendMessage(
                 adapter_id=envelope.adapter_id,
                 conversation_type=event.conversation_type,
                 conversation_id=event.conversation_id,
-                content=to_text(response.message),
+                content=content,
             )
 
             await self._actions.execute(action)

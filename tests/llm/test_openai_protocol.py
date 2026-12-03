@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
+from typing import cast
 from unittest.mock import AsyncMock, Mock, call
 
 import httpx2
@@ -22,6 +23,7 @@ from lunia.llm.protocols.openai import (
     OpenAICompatibleClient,
     from_openai_message,
     to_openai_messages,
+    to_openai_tool_calls,
 )
 from lunia.resources.models import BytesSource, FileSource, URLSource
 from lunia.resources.store import ResourceStore
@@ -221,8 +223,15 @@ def test_assistant_message_round_trip(text: str | None, has_tool_calls: bool) ->
     assert message == Message(
         "assistant", (TextPart(text),) if text is not None else (), calls
     )
-    assert asyncio.run(to_openai_messages([message], Mock(spec=ResourceStore))) == [
-        payload
+    results = [_tool_result(call.id) for call in reversed(calls)]
+    assert asyncio.run(
+        to_openai_messages([message, *results], Mock(spec=ResourceStore))
+    ) == [
+        payload,
+        *(
+            {"role": "tool", "content": "result", "tool_call_id": result.tool_call_id}
+            for result in results
+        ),
     ]
 
 
@@ -278,58 +287,97 @@ def test_text_conversion_rejects_non_text_parts(part: ImagePart | FilePart) -> N
         to_text(Message("assistant", (part,)))
 
 
+def _assistant_calls(*ids: str) -> Message:
+    return Message(
+        "assistant", tool_calls=tuple(ToolCall(id_, "lookup", "{}") for id_ in ids)
+    )
+
+
+def _tool_result(id_: str) -> Message:
+    return Message("tool", (TextPart("result"),), tool_call_id=id_)
+
+
+@pytest.mark.parametrize("id_", [None, 123, "", " \t\n"])
+def test_outbound_tool_calls_require_valid_ids(id_: object) -> None:
+    with pytest.raises(ValueError, match="ToolCall ID 必须"):
+        to_openai_tool_calls((ToolCall(cast(str, id_), "lookup", "{}"),))
+
+
 @pytest.mark.parametrize(
-    ("call_ids", "result_ids"),
+    ("messages", "error"),
     [
-        ((), ("call_1",)),
-        (("call_1",), ("unrelated",)),
-        (("call_1", "call_2"), ("call_1",)),
-        (("call_1",), ("call_1", "call_1")),
-        (("call_1", "call_1"), ("call_1",)),
-        (("",), ()),
-    ],
-    ids=[
-        "orphan-result",
-        "mismatched-id",
-        "missing-result",
-        "duplicate-result",
-        "duplicate-call",
-        "empty-call-id",
+        pytest.param([_tool_result("a")], "待回填调用", id="orphan-result"),
+        pytest.param(
+            [_assistant_calls("a"), _tool_result("b")], "待回填调用", id="unknown-id"
+        ),
+        pytest.param(
+            [_assistant_calls("a", "b"), _tool_result("a")],
+            "缺少工具结果",
+            id="missing-result",
+        ),
+        pytest.param(
+            [_assistant_calls("a", "b"), _tool_result("a"), _tool_result("a")],
+            "待回填调用",
+            id="duplicate-result",
+        ),
+        pytest.param(
+            [_assistant_calls("a", "a")], "ToolCall ID 重复", id="duplicate-call"
+        ),
+        pytest.param(
+            [_assistant_calls("a"), _tool_result(" \t\n")],
+            "tool 未携带有效字段",
+            id="blank-result-id",
+        ),
+        pytest.param(
+            [
+                _assistant_calls("a"),
+                Message("user", (TextPart("follow-up"),)),
+                _tool_result("a"),
+            ],
+            "不能插入 user",
+            id="inserted-user",
+        ),
+        pytest.param(
+            [
+                _assistant_calls("a", "b"),
+                _tool_result("a"),
+                Message("system", (TextPart("instruction"),)),
+                _tool_result("b"),
+            ],
+            "不能插入 system",
+            id="inserted-system",
+        ),
+        pytest.param(
+            [_assistant_calls("a"), _assistant_calls("b"), _tool_result("b")],
+            "不能插入 assistant",
+            id="inserted-assistant",
+        ),
     ],
 )
-def test_current_encoder_forwards_unchecked_tool_history(
-    call_ids: tuple[str, ...], result_ids: tuple[str, ...]
+def test_encoder_rejects_invalid_tool_history(
+    messages: list[Message], error: str
 ) -> None:
-    messages: list[Message] = []
-    expected: list[dict[str, object]] = []
-    if call_ids:
-        messages.append(
-            Message(
-                "assistant",
-                tool_calls=tuple(ToolCall(id_, "lookup", "{}") for id_ in call_ids),
-            )
-        )
-        expected.append(
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": id_,
-                        "type": "function",
-                        "function": {"name": "lookup", "arguments": "{}"},
-                    }
-                    for id_ in call_ids
-                ],
-            }
-        )
-    for id_ in result_ids:
-        messages.append(Message("tool", (TextPart("result"),), tool_call_id=id_))
-        expected.append({"role": "tool", "content": "result", "tool_call_id": id_})
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(to_openai_messages(messages, Mock(spec=ResourceStore)))
 
-    assert (
-        asyncio.run(to_openai_messages(messages, Mock(spec=ResourceStore))) == expected
-    )
+
+def test_call_id_can_be_reused_after_batch_has_all_results() -> None:
+    messages = [
+        _assistant_calls("a"),
+        _tool_result("a"),
+        _assistant_calls("a"),
+        _tool_result("a"),
+    ]
+    payload = asyncio.run(to_openai_messages(messages, Mock(spec=ResourceStore)))
+    assert [message["role"] for message in payload] == [
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+    ]
+    assert [
+        message["tool_call_id"] for message in payload if message["role"] == "tool"
+    ] == ["a", "a"]
 
 
 @pytest.mark.parametrize(

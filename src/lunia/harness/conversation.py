@@ -42,6 +42,8 @@ class ConvService:
                 messages=messages,
             )
             response = await self._engine.run(request)
+            if not response.message.content and not response.message.tool_calls:
+                return response
             session.messages.extend([message, response.message])
 
             if len(session.messages) > max_messages:

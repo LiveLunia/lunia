@@ -75,7 +75,7 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
   - 构造时接收 `engine`、`store`、`system_prompt` 和正整数 `max_turns`（默认 `20`）。
   - `chat(key, message, model="chat")` 执行时先获取会话并进入 `async with session.lock:`，保证**同一会话内的请求严格按序执行，不同会话可以并发调用模型**。
   - 校验输入 `message.role == "user"` 后，动态构造 `system` 消息并组装 `[system, *session.messages, message]` 提交给 `HarnessEngine.run()`（`system_prompt` 不会存入 `session.messages`）。
-  - 仅在模型调用成功后才将 `[message, response.message]` 写入 `session.messages`，并按 `max_turns * 2` 整轮裁剪最旧消息；若模型调用抛异常或任务被取消，会话历史保持原样且锁正常释放。
+  - 模型返回文本或工具调用后，将 `[message, response.message]` 写入 `session.messages`，并按 `max_turns * 2` 整轮裁剪最旧消息。空终态响应直接返回调用方。遇到空终态、异常或取消时，会话历史保持原样且锁正常释放。
 - **`HarnessEngine`（`src/lunia/harness/engine.py`）**：
   - `run(request: LLMRequest) -> LLMResponse` 当前直接转发给 `LLMManager.complete(request)`。
   - 它独立于 `ConvService` 的意义在于预留未来执行循环边界（如 Tool Calling 多步循环、流式事件、运行中断），目前这些高级执行能力尚未实现。
@@ -86,24 +86,21 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 
 - `Role`：`Literal["system", "user", "assistant", "tool"]`。
 - `ContentPart`：`TextPart(text)` | `ImagePart(resource_id)` | `FilePart(resource_id)`。
-- `Message`：包含 `role`、`content: tuple[ContentPart, ...]`，以及为后续工具调用预留的 `tool_calls: tuple[ToolCall, ...]` 和 `tool_call_id: str | None`。
+- `Message`：包含 `role`、`content: tuple[ContentPart, ...]`，以及 Assistant 使用的 `tool_calls: tuple[ToolCall, ...]` 和 Tool 使用的 `tool_call_id: str | None`。
 - `to_text(message)`：按顺序拼接消息中的 `TextPart`；若包含 `tool_calls`、`tool_call_id` 或任何非 `TextPart` 片段，直接抛出 `ValueError`，防止静默丢失多模态或工具信息。
-- `LLMRequest`：包含内部模型别名 `model`、`messages`、可选 `max_tokens` 与预留字段 `tools: tuple[ToolDefinition, ...]`。
+- `LLMRequest`：包含内部模型别名 `model`、`messages`、可选 `max_tokens` 与工具定义 `tools: tuple[ToolDefinition, ...]`。
 - `LLMResponse`：包含模型返回的 `message`、`model`（服务端返回的实际模型名）、可选 `usage: Usage`（`input_tokens` / `output_tokens` / `total_tokens`）和 `finish_reason`。
 
 ### OpenAI 兼容协议转换与调试日志（`src/lunia/llm/protocols/openai.py`）
 
-`LLMManager` 按内部别名解析 `ModelConfig(provider, model_id)` 并路由到对应 Provider 的 `OpenAICompatibleClient`（按 Provider 复用，退出时 `close()` 会 `shield` 取消并尽量关闭全部客户端）。在 `OpenAICompatibleClient.complete()` 中：
+`LLMManager` 按内部别名解析 `ModelConfig(provider, model_id)` 并路由到对应 Provider 的 `OpenAICompatibleClient`（按 Provider 复用，退出时 `close()` 会 `shield` 取消并尽量关闭全部客户端）。协议客户端使用 `AsyncOpenAI` 调用 Chat Completions，默认超时 30 秒、重试 1 次。
 
-1. **前置校验**：若 `tools` 非空，直接抛出 `ValueError`，不发出 HTTP 请求。
-2. **消息转换（`to_openai_messages`）**：
-   - `system` / `assistant` 角色通过 `to_text()` 转为纯文本字符串（不支持非文本片段或工具字段）。
-   - `tool` 角色直接抛出 `ValueError`。
-   - `user` 角色：若全部片段均为 `TextPart`，自动**降级为纯文本字符串**以兼容只接受字符串 `content` 的上游端点；若包含非文本片段，则先拒绝携带 `tool_calls`/`tool_call_id` 的消息，再通过 `to_openai_parts()` 转为内容数组（`TextPart` → `{"type": "text", ...}`，`ImagePart` → `{"type": "image_url", ...}`，`FilePart` → 抛出 `NotImplementedError`）。
-3. **响应校验**：通过 `AsyncOpenAI`（默认超时 30s、重试 1 次）调用 Chat Completions 接口；拒绝空 `choices`、拒绝含 `tool_calls`/`function_call` 或工具相关 `finish_reason` 的响应、拒绝空白正文，最终将有效文本封装为 `Message(role="assistant", content=(TextPart(content),))`。
+1. **请求转换**：工具定义转为 `tools`，为空时省略该字段。`system` 与纯文本 `user` 消息使用字符串 `content`。多模态 `user` 消息把文本和图片转为内容数组，遇到 `FilePart` 时抛出 `NotImplementedError`。`assistant` 可携带文本和 `tool_calls`，`tool` 携带文本和 `tool_call_id`。
+2. **工具配对**：入站和出站的工具调用 ID 必须是非空、非纯空白字符串，且同批唯一。出站时，Assistant 工具调用后必须紧跟该批所有 Tool 结果。结果按 ID 配对，顺序可不同，每个 ID 仅回填一次。孤立、未知、重复或缺少结果，以及中途插入其他角色消息，都会在发送前抛出 `ValueError`。
+3. **响应校验**：`stop` 要求有有效文本且无工具调用，`tool_calls` 要求至少一个有效工具调用。两者与内容冲突时抛出 `ValueError`。`length`、`content_filter` 和供应商自定义的非空结束原因按异常终态处理，保留原始原因与已有文本，允许空正文，原始工具字段仅供 DEBUG 诊断。拒绝空 `choices`、缺失或无效的 `finish_reason` 以及旧版 `function_call`。
 4. **分级调试日志**：
    - `INFO` 始终记录模型名、实际响应模型、`Usage` 与耗时。
-   - 仅在 `LUNIA_DEBUG=1` 时，`lunia.llm.protocols.openai` 提升至 `DEBUG` 级，输出每张图片的 `resource_id`/`source`/`location`/`mime_type`、格式化请求 JSON 与完整响应文本；其中 `_messages_for_log()` 会将超过 64 字符的 `data:...;base64,...` 截断为 `… [已截断，原始 Base64 长度=N]`，且日志绝不输出 API Key 或 `Authorization` 头。
+   - 仅在 `LUNIA_DEBUG=1` 时，`lunia.llm.protocols.openai` 提升至 `DEBUG` 级，输出图片资源信息、格式化请求 JSON、响应文本、`finish_reason` 和原始工具调用字段。`_messages_for_log()` 会截断超过 64 字符的图片 Data URL 的 Base64 部分并记录原始长度。API Key 与 `Authorization` 请求头不进入日志。
 
 ## ResourceStore 与多模态数据流
 
