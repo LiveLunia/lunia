@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
@@ -50,7 +52,17 @@ class ChatDemo:
                     content.append(TextPart(text=text))
 
                 case ImageSegment(url=url):
-                    if url and url.lower().startswith(("http://", "https://")):
+                    try:
+                        parsed = urlsplit(url or "")
+                    except ValueError:
+                        parsed = None
+                    if (
+                        url
+                        and parsed is not None
+                        and parsed.scheme in ("http", "https")
+                        and (hostname := parsed.hostname)
+                        and not any(char.isspace() for char in hostname)
+                    ):
                         source = URLSource(url)
                         resource = self._resources.register(source=source)
                         content.append(ImagePart(resource.id))

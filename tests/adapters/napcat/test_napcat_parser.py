@@ -1,10 +1,14 @@
+import asyncio
 from dataclasses import FrozenInstanceError
 from operator import setitem
 from types import MappingProxyType
+from unittest.mock import Mock
 
 import pytest
 
 from lunia.adapters.napcat.parser import parse_chat, parse_segments
+from lunia.core.actions.models import Poke
+from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import (
     AtSegment,
     ConversationType,
@@ -25,6 +29,7 @@ from lunia.core.events.models import (
     UnknownSegment,
     VideoSegment,
 )
+from lunia.demo.chat_events import reply_to_poke
 from lunia.formatters.ui import format_segments
 
 
@@ -108,6 +113,85 @@ def test_parse_poke(
         "10",
     )
     assert event.payload == PokePayload("3", None, None, action_text, suffix_text)
+
+
+@pytest.mark.parametrize(
+    ("fields", "scope", "actor", "conversation", "target", "should_reply"),
+    [
+        pytest.param(
+            {"user_id": 20, "sender_id": 2},
+            "private",
+            "2",
+            "20",
+            1,
+            True,
+            id="private-incoming",
+        ),
+        pytest.param(
+            {"user_id": 2, "sender_id": 1},
+            "private",
+            "1",
+            "2",
+            2,
+            False,
+            id="private-own",
+        ),
+        pytest.param(
+            {"group_id": 10, "user_id": 2, "sender_id": 1},
+            "group",
+            "2",
+            "10",
+            1,
+            True,
+            id="group-incoming",
+        ),
+        pytest.param(
+            {"group_id": 10, "user_id": 1, "sender_id": 2},
+            "group",
+            "1",
+            "10",
+            2,
+            False,
+            id="group-own",
+        ),
+    ],
+)
+def test_poke_reply_uses_platform_actor_and_ignores_own_pokes(
+    fields: dict[str, int],
+    scope: ConversationType,
+    actor: str,
+    conversation: str,
+    target: int,
+    should_reply: bool,
+) -> None:
+    event = parse_chat(
+        {
+            "post_type": "notice",
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "self_id": 1,
+            "target_id": target,
+            "time": 123,
+            **fields,
+        }
+    )
+    assert isinstance(event, PokeEvent)
+    assert (event.conversation_type, event.conversation_id, event.actor_id) == (
+        scope,
+        conversation,
+        actor,
+    )
+    assert event.payload.target_id == str(target)
+    actions = Mock(spec=ActionRouter)
+
+    asyncio.run(reply_to_poke(EventEnvelope(event, "qq-test"), actions=actions))
+
+    if should_reply:
+        actions.execute.assert_awaited_once_with(
+            Poke("qq-test", scope, conversation, actor)
+        )
+    else:
+        actions.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

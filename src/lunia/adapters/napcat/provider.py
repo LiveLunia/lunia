@@ -54,7 +54,7 @@ class NapCatMessageProvider:
         if type(message_id) is int:
             message_id = str(message_id)
 
-        if not isinstance(message_id, str) or not message_id:
+        if not isinstance(message_id, str) or not message_id.strip():
             return SendMessageResult()
 
         if self._on_message_sent is not None:

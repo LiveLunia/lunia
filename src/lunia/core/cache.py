@@ -78,7 +78,7 @@ class ConversationCache:
         name: str | None,
     ) -> None:
         """更新缓存"""
-        if name is None or key[2] == "private":
+        if not name or not name.strip() or key[2] == "private":
             return
 
         self._names[key] = name

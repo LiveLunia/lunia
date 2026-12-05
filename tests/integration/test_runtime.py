@@ -6,7 +6,13 @@ import pytest
 
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
-from lunia.core.events.models import ConversationType
+from lunia.core.events.models import (
+    ConversationType,
+    EventEnvelope,
+    MessageEvent,
+    MessagePayload,
+    TextSegment,
+)
 from lunia.core.runtime import Runtime
 from lunia.harness import SessionKey, Turn
 from lunia.llm import LLMRequest, LLMResponse, Message
@@ -38,8 +44,9 @@ def test_napcat_events_reach_runtime_consumers(
     second_reply = "离线模型再次回复"
     first_assistant = Message(role="assistant", content=first_reply_parts)
     second_assistant = Message(role="assistant", content=(TextPart(second_reply),))
-    main_url = "ws://127.0.0.1:3799"
     source_url = "ws://secondary.invalid"
+    reply_ids: dict[str, str | int] = {first_reply: 51, second_reply: "52"}
+    replies = [second_reply] if empty_first_reply else [first_reply, second_reply]
 
     async def scenario() -> None:
         complete = AsyncMock(
@@ -65,6 +72,21 @@ def test_napcat_events_reach_runtime_consumers(
         runtime.register_adapter(source)
         poke_source = runtime.adapter if is_group else source
         api_calls: list[tuple[str, str, dict[str, object], float | None]] = []
+        main_clients: list[NapCatClient] = []
+        own_messages: list[EventEnvelope] = []
+        messages_observed = asyncio.Event()
+
+        def observe_message(envelope: EventEnvelope) -> None:
+            event = envelope.event
+            if isinstance(event, MessageEvent) and event.payload.message_id in (
+                "51",
+                "52",
+            ):
+                own_messages.append(envelope)
+                if len(own_messages) == len(replies):
+                    messages_observed.set()
+
+        runtime.dispatcher.subscribe("chat.message", observe_message)
 
         async def call_api(
             client: NapCatClient,
@@ -73,10 +95,19 @@ def test_napcat_events_reach_runtime_consumers(
             timeout: float | None = 10.0,
         ) -> dict[str, object]:
             api_calls.append((client.url, action, params, timeout))
-            return {"status": "ok", "retcode": 0, "data": None}
+            data: dict[str, object] | None = None
+            if action == "send_msg":
+                reply = params["message"]
+                assert isinstance(reply, str)
+                data = {"message_id": reply_ids[reply]}
+            elif action == "get_group_info":
+                data = {"group_name": "离线群"}
+            elif action in ("get_group_member_info", "get_stranger_info"):
+                data = {"nickname": "离线昵称"}
+            return {"status": "ok", "retcode": 0, "data": data}
 
         async def receive_events(client: NapCatClient) -> None:
-            assert client.url == main_url
+            main_clients.append(client)
             common = {"self_id": 1, "user_id": 2, "time": 123}
             if is_group:
                 common["group_id"] = 10
@@ -95,6 +126,7 @@ def test_napcat_events_reach_runtime_consumers(
                     "notice_type": "notify",
                     "sub_type": "poke",
                     "target_id": 1,
+                    "sender_id": 2,
                 }
             )
             runtime.adapter.on_event(
@@ -125,6 +157,7 @@ def test_napcat_events_reach_runtime_consumers(
                     "message": [{"type": "text", "data": {"text": "Lunia 已发送"}}],
                 }
             )
+            await messages_observed.wait()
 
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
@@ -159,6 +192,25 @@ def test_napcat_events_reach_runtime_consumers(
             *expected_turns,
             Turn((second_user, second_assistant)),
         ]
+        assert len(own_messages) == len(replies)
+        for reply, envelope in zip(replies, own_messages, strict=True):
+            assert envelope == EventEnvelope(
+                MessageEvent(
+                    platform="qq",
+                    account_id="1",
+                    conversation_type=conversation_type,
+                    conversation_id=conversation_id,
+                    conversation_name=None,
+                    actor_id="1",
+                    actor_name=None,
+                    actor_alias=None,
+                    timestamp=envelope.event.timestamp,
+                    payload=MessagePayload(
+                        str(reply_ids[reply]), (TextSegment(reply),)
+                    ),
+                ),
+                adapter_id="secondary",
+            )
         send_target = {"group_id": "10"} if is_group else {"user_id": "2"}
         assert [call for call in api_calls if call[1] == "send_msg"] == [
             (
@@ -171,41 +223,43 @@ def test_napcat_events_reach_runtime_consumers(
                 },
                 10.0,
             )
-            for reply in (
-                [second_reply] if empty_first_reply else [first_reply, second_reply]
-            )
+            for reply in replies
         ]
         poke_params = (
             {"group_id": "10", "user_id": "2"} if is_group else {"user_id": "2"}
         )
-        poke_url = main_url if is_group else source_url
+        (main_client,) = main_clients
+        poke_url = main_client.url if is_group else source_url
         assert [call for call in api_calls if call[1] == "send_poke"] == [
             (poke_url, "send_poke", poke_params, 10.0)
         ]
         lookup = "get_group_member_info" if is_group else "get_stranger_info"
-        expected_lookup_sources = [
-            source_url,
-            poke_url,
-            main_url,
-            source_url,
-            source_url,
+        lookup_scope = {"group_id": "10"} if is_group else {"no_cache": False}
+        assert [call for call in api_calls if call[1] == lookup] == [
+            (source_url, lookup, {"user_id": user_id, **lookup_scope}, 10.0)
+            for user_id in ("2", "1")
         ]
-        assert [
-            call[0] for call in api_calls if call[1] == lookup
-        ] == expected_lookup_sources
+        group_lookups = [call for call in api_calls if call[1] == "get_group_info"]
+        assert group_lookups == (
+            [(source_url, "get_group_info", {"group_id": "10"}, 10.0)]
+            if is_group
+            else []
+        )
 
     asyncio.run(scenario())
 
     messages = [
         record.getMessage() for record in caplog.records if record.name == logger_name
     ]
-    assert len(messages) == 5
-    assert messages[0].endswith(f": {text}")
+    assert len(messages) == 5 + len(replies)
+    prefix = "[群聊 | 离线群]" if is_group else "[私聊]"
+    assert messages[0] == f"{prefix} <- 离线昵称: {text}"
     assert messages[1].endswith("戳了戳你")
     assert messages[2].endswith("撤回了一条消息")
     assert messages[3].endswith(f": {follow_up}")
-    assert messages[4].endswith("<- 你: Lunia 已发送")
-    assert messages[4].startswith("[群聊 | (10)" if is_group else "[私聊] <- ")
+    assert messages[4:] == [
+        f"{prefix} <- 你: {reply}" for reply in ("Lunia 已发送", *replies)
+    ]
 
 
 @pytest.mark.parametrize("start_fails", [False, True])

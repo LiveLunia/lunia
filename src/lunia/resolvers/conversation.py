@@ -49,7 +49,7 @@ class ConversationResolver:
         if key is None:
             return
 
-        self._cache.update(key, name=event.conversation_name or None)
+        self._cache.update(key, name=event.conversation_name)
 
         name = self._cache.get(key)
         if name is not None:
@@ -64,15 +64,16 @@ class ConversationResolver:
             logger.exception("查询会话名称失败: conversation_id=%s", conversation_id)
             return
 
-        if result is not None and self._cache.get(key) is None:
+        if self._cache.get(key) is None:
             self._cache.update(key, name=result)
 
     def resolve(self, event: ChatEvent) -> ChatEvent:
         """记录已知会话名称，或返回补全会话名称后的事件。"""
         key = make_conversation_key(event)
-        if event.conversation_name is not None:
-            self._cache.update(key, event.conversation_name)
+        event_name = event.conversation_name
+        if event_name and event_name.strip():
+            self._cache.update(key, event_name)
             return event
 
         name = self._cache.get(key)
-        return replace(event, conversation_name=name) if name is not None else event
+        return replace(event, conversation_name=name) if name != event_name else event

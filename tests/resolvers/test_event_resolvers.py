@@ -14,7 +14,7 @@ from lunia.core.events.models import (
     RecallEvent,
     TextSegment,
 )
-from lunia.core.providers import UserProvider
+from lunia.core.providers import ConversationProvider, UserProvider
 from lunia.formatters.ui import format_chat_event
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
@@ -171,13 +171,139 @@ def test_lookup_failure_keeps_available_names(failure: Exception | None) -> None
 def test_conversation_resolver_preserves_event_and_shared_payload() -> None:
     resolver = ConversationResolver(ConversationCache())
     event = _group_message()
-    resolver.resolve(replace(event, conversation_name="已知群名"))
+    assert resolver.resolve(event) is event
+    named = replace(event, conversation_name="已知群名")
+    assert resolver.resolve(named) is named
 
     resolved = resolver.resolve(event)
-    different_group = replace(event, conversation_id="11")
-
     assert resolved == replace(event, conversation_name="已知群名")
     assert isinstance(resolved, MessageEvent)
     assert resolved.payload is event.payload
     assert event.conversation_name is None
-    assert resolver.resolve(different_group) is different_group
+    for other in (
+        replace(event, conversation_id="11"),
+        replace(event, account_id="3"),
+        replace(event, platform="telegram"),
+        replace(event, conversation_type="private"),
+    ):
+        assert resolver.resolve(other) is other
+
+
+def test_conversation_resolver_fetches_once_and_prefers_event_name() -> None:
+    resolver = ConversationResolver(ConversationCache())
+    event = _group_message()
+    provider = AsyncMock(spec=ConversationProvider)
+    provider.get_conversation_name.return_value = "远程群名"
+    named = replace(event, conversation_name="上报群名")
+    other_group = replace(named, conversation_id="11")
+
+    async def scenario() -> None:
+        await resolver.fetch_missing(other_group, provider)
+        provider.get_conversation_name.assert_not_awaited()
+        assert (
+            resolver.resolve(replace(other_group, conversation_name=None))
+            == other_group
+        )
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event).conversation_name == "远程群名"
+        await resolver.fetch_missing(event, provider)
+        await resolver.fetch_missing(named, provider)
+        assert resolver.resolve(event).conversation_name == "上报群名"
+        assert resolver.resolve(named) is named
+
+    asyncio.run(scenario())
+
+    provider.get_conversation_name.assert_awaited_once_with(
+        conversation_type="group", conversation_id="10"
+    )
+
+
+def test_conversation_resolver_does_not_look_up_or_cache_private_names() -> None:
+    resolver = ConversationResolver(ConversationCache())
+    event = replace(_group_message(), conversation_type="private")
+    named = replace(event, conversation_name="私聊备注")
+    provider = AsyncMock(spec=ConversationProvider)
+
+    asyncio.run(resolver.fetch_missing(event, provider))
+
+    provider.get_conversation_name.assert_not_awaited()
+    assert resolver.resolve(named) is named
+    assert resolver.resolve(event) is event
+
+
+@pytest.mark.parametrize(
+    "first_result",
+    [
+        pytest.param(None, id="missing-name"),
+        pytest.param(ConnectionError("offline name lookup failed"), id="exception"),
+        pytest.param("", id="empty-name"),
+        pytest.param(" \t\n", id="whitespace-name"),
+    ],
+)
+def test_failed_conversation_lookup_can_be_retried(
+    first_result: str | Exception | None,
+) -> None:
+    resolver = ConversationResolver(ConversationCache())
+    event = _group_message()
+    provider = AsyncMock(spec=ConversationProvider)
+    provider.get_conversation_name.side_effect = [first_result, "重试群名"]
+
+    async def scenario() -> None:
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event) is event
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event).conversation_name == "重试群名"
+
+    asyncio.run(scenario())
+
+    assert provider.get_conversation_name.await_count == 2
+
+
+def test_conversation_lookup_does_not_overwrite_name_learned_while_waiting() -> None:
+    resolver = ConversationResolver(ConversationCache())
+    event = _group_message()
+    provider = AsyncMock(spec=ConversationProvider)
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def lookup(**_kwargs: object) -> str:
+            started.set()
+            await release.wait()
+            return "旧群名"
+
+        provider.get_conversation_name.side_effect = lookup
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            fetch = tasks.create_task(resolver.fetch_missing(event, provider))
+            await started.wait()
+            assert not fetch.done()
+            named = replace(event, conversation_name="新群名")
+            assert resolver.resolve(named) is named
+            release.set()
+
+    asyncio.run(scenario())
+
+    provider.get_conversation_name.assert_awaited_once()
+    assert resolver.resolve(event).conversation_name == "新群名"
+
+
+@pytest.mark.parametrize("name", ["", " \t\n"], ids=["empty", "whitespace"])
+def test_conversation_resolver_uses_fetched_name_for_blank_event_name(
+    name: str,
+) -> None:
+    resolver = ConversationResolver(ConversationCache())
+    event = replace(_group_message(), conversation_name=name)
+    provider = AsyncMock(spec=ConversationProvider)
+    provider.get_conversation_name.return_value = "远程群名"
+
+    async def scenario() -> None:
+        assert resolver.resolve(event).conversation_name is None
+        await resolver.fetch_missing(event, provider)
+        await resolver.fetch_missing(event, provider)
+
+    asyncio.run(scenario())
+
+    provider.get_conversation_name.assert_awaited_once()
+    assert resolver.resolve(event).conversation_name == "远程群名"
+    assert resolver.resolve(_group_message()).conversation_name == "远程群名"
