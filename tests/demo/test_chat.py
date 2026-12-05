@@ -51,7 +51,15 @@ def chat_demo() -> tuple[ChatDemo, Mock, Mock, Mock]:
         LLMResponse(answer, "offline", finish_reason="stop"), (answer,)
     )
     resources.register.side_effect = [Mock(id="first"), Mock(id="second")]
-    return ChatDemo(harness, actions, PEER, resources), harness, actions, resources
+    demo = ChatDemo(
+        harness,
+        actions,
+        resources,
+        chat_model="configured-chat",
+        private_allowlist=(PEER, "7"),
+        group_trigger="Pigeon",
+    )
+    return demo, harness, actions, resources
 
 
 @pytest.mark.parametrize(
@@ -72,9 +80,16 @@ def chat_demo() -> tuple[ChatDemo, Mock, Mock, Mock]:
             id="image-only-private",
         ),
         pytest.param(
+            replace(PRIVATE_MESSAGE, actor_id="7", conversation_id="7"),
+            (TextSegment("你好"),),
+            (TextPart("你好"),),
+            (),
+            id="second-allowlisted-qq",
+        ),
+        pytest.param(
             replace(PRIVATE_MESSAGE, conversation_type="group", conversation_id="10"),
             (
-                TextSegment("请问 LuNiA"),
+                TextSegment("请问 PiGeOn"),
                 IMAGE_A,
                 AtSegment("1"),
                 TextSegment("对比一下"),
@@ -84,7 +99,7 @@ def chat_demo() -> tuple[ChatDemo, Mock, Mock, Mock]:
                 TextSegment("这两张图有何区别？"),
             ),
             (
-                TextPart("请问 LuNiA"),
+                TextPart("请问 PiGeOn"),
                 ImagePart("first"),
                 TextPart("对比一下"),
                 ImagePart("second"),
@@ -113,6 +128,7 @@ def test_chat_demo_sends_supported_parts_in_order(
     harness.chat.assert_awaited_once_with(
         SessionKey("qq-offline", event.conversation_type, event.conversation_id),
         Message("user", expected),
+        model="configured-chat",
     )
     actions.execute.assert_awaited_once_with(
         SendMessage(
@@ -155,7 +171,7 @@ def test_chat_demo_ignores_messages_without_usable_content(
     [
         pytest.param(
             replace(PRIVATE_MESSAGE, conversation_type="group", conversation_id="10"),
-            (TextSegment("其他话题"), IMAGE_A),
+            (TextSegment("Hello Lunia"), IMAGE_A),
             id="group-without-trigger",
         ),
         pytest.param(

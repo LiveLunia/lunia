@@ -1,9 +1,9 @@
 import asyncio
-import os
 from contextlib import AsyncExitStack
 from functools import partial
 
 from lunia.adapters.napcat.adapter import NapCatAdapter
+from lunia.config import ConfigError, RuntimeConfig, load_config
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.bus import EventBus
@@ -15,7 +15,6 @@ from lunia.core.providers import AdapterProviders
 from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
 from lunia.harness import ConvService, HarnessEngine, SessionStore
-from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
@@ -27,19 +26,17 @@ logger = get_logger(__name__)
 
 
 class Runtime:
-    def __init__(
-        self, *, napcat_token: str, deepseek_api_key: str, test_qq: str
-    ) -> None:
+    def __init__(self, config: RuntimeConfig) -> None:
         # 创建事件分发
         self.dispatcher = EventDispatcher()
         self.bus = EventBus(self.dispatcher)
 
         # 创建 NapCat 事件适配器与连接
         self.adapter = NapCatAdapter(
-            adapter_id="main",
+            adapter_id=config.napcat.adapter_id,
             bus=self.bus,
-            url="ws://127.0.0.1:13799",
-            token=napcat_token,
+            url=config.napcat.url,
+            token=config.napcat.token,
         )
 
         # 创建缓存
@@ -62,18 +59,8 @@ class Runtime:
 
         # 注册 LLMManager
         self.llm = LLMManager(
-            providers={
-                "deepseek": ProviderConfig(
-                    base_url="https://api.deepseek.com",
-                    api_key=deepseek_api_key,
-                ),
-            },
-            models={
-                "chat": ModelConfig(
-                    provider="deepseek",
-                    model_id="deepseek-flash",
-                ),
-            },
+            providers=config.providers,
+            models=config.models,
             resources=self.resources,
         )
 
@@ -86,8 +73,8 @@ class Runtime:
         self.harness = ConvService(
             engine=self.harness_engine,
             store=self.session_store,
-            system_prompt="你是小鸽子，一个自然可爱的虚拟角色。",
-            max_turns=20,
+            system_prompt=config.actor.system_prompt,
+            max_turns=config.max_turns,
         )
 
         # 创建事件消费者
@@ -105,8 +92,10 @@ class Runtime:
         self.chat_demo = ChatDemo(
             harness=self.harness,
             actions=self.action_router,
-            test_qq=test_qq,
             resources=self.resources,
+            chat_model=config.actor.chat_model,
+            private_allowlist=config.actor.private_allowlist,
+            group_trigger=config.actor.group_trigger,
         )
         self.message_consumer = AsyncConsumer(self.chat_demo.handle)
 
@@ -157,12 +146,12 @@ class Runtime:
 
 
 async def main() -> None:
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        raise SystemExit(f"启动配置错误：{exc}") from None
     setup_logging()
-    runtime = Runtime(
-        napcat_token=os.environ["NAPCAT_TOKEN"],
-        deepseek_api_key=os.environ["DEEPSEEK_API_KEY"],
-        test_qq=os.environ["TEST_QQ"],
-    )
+    runtime = Runtime(config)
     await runtime.run()
 
 

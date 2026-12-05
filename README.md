@@ -34,7 +34,7 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 - **Native Tool Calling 与工具循环**：`ToolRegistry` 在注册入口做 Draft 2020-12 Schema 校验并深拷贝隔离，`ToolExecutor` 负责授权白名单、有限数值 JSON 解析、参数 Schema 校验、超时保护与脱敏错误回填；`HarnessEngine` 按模型发出顺序执行工具、回填结果并累计全轮 `Usage`（最多 `max_steps=8` 步），已通过真实 API 联调。QQ 普通文本对话默认传入空工具集合。
 - **统一模型数据层、多模态与 Streaming 流式输出**：`llm/models.py` 定义统一的 `ContentPart`（`TextPart` / `ImagePart` / `FilePart`）、`Message`、`LLMRequest`、`LLMResponse` 与 `StreamEvent`（`TextDelta` / `ToolCallDelta` / `StreamEnd`）；`LLMManager` 按 Provider 复用客户端、按别名路由模型，对外提供 `complete()` 与 `stream()` 双接口；`OpenAICompatibleClient` 支持 `user` 图片输入（`URLSource` 直传，`FileSource` / `BytesSource` 按需读取并 Base64 编码）、Native Tool Calling 与 SSE 流式响应；流式增量由 `StreamAggregator` 聚合为完整 `LLMResponse` 并经 `StreamHandler` 实时回调，与 `complete()` 共享同一套工具循环，并通过 `aclosing` / `async with stream` 保证取消或出错时立即释放连接。均已通过真实 API 联调。
 - **多模态资源系统（`ResourceStore`）**：支持 `URLSource`、`FileSource`、`BytesSource` 轻量登记并生成 `res_*` 引用，提供按需读取、单资源体积/条目数/内存配额/并发读取限制、流式 URL 下载保护（禁重定向与双层超时）和幂等关闭。
-- **运行时、调试日志与联调工具**：`Runtime` 串联日志输出、被戳回戳及基于 `ConvService` 的多轮文本对话演示（`ChatDemo`，群聊含 `lunia` 或私聊来自 `TEST_QQ` 时触发），退出时经 `AsyncExitStack` 按依赖逆序排空并依次关闭连接、模型客户端与资源管理器。内置彩色控制台日志、`logs/lunia.log` 文件日志（`LUNIA_FILE_LOG=0` 可关闭）、基于 `get_opt_in_debug_logger` 的 `LUNIA_DEBUG=1` 按需调试日志（自动截断长 Base64），以及 8 个手动联调脚本（含终端多轮、视觉读图、工具循环与流式对话）。
+- **运行时、调试日志与联调工具**：`Runtime` 串联日志输出、被戳回戳及基于 `ConvService` 的多轮文本对话演示（`ChatDemo` 按配置匹配群聊触发词与私聊白名单），退出时经 `AsyncExitStack` 按依赖逆序排空并依次关闭连接、模型客户端与资源管理器。内置彩色控制台日志、`logs/lunia.log` 文件日志（`LUNIA_FILE_LOG=0` 可关闭）、基于 `get_opt_in_debug_logger` 的 `LUNIA_DEBUG=1` 按需调试日志（自动截断长 Base64），以及 8 个手动联调脚本（含终端多轮、视觉读图、工具循环与流式对话）。
 
 ## 尚未实现与规划中的部分
 
@@ -53,7 +53,7 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 
 ## 环境要求与快速开始
 
-项目使用 Python **3.13**（`>=3.13,<3.14`）和 `uv` 管理环境。运行依赖为 `httpx`、`jsonschema`、`openai` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
+项目使用 Python **3.13**（`>=3.13,<3.14`）和 `uv` 管理环境。运行依赖包含 `httpx`、`jsonschema`、`openai`、`PyYAML` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
 
 在项目根目录的 PowerShell 中安装依赖并验证入口：
 
@@ -65,16 +65,15 @@ uv run lunia
 
 `uv run lunia` 目前只会输出“Lunia工程已初始化。”并退出，不建立聊天连接。
 
-要运行当前的 QQ + Harness 多轮文本对话演示，先确认 NapCat 在 `ws://127.0.0.1:3799` 提供 WebSocket 服务，且消息上报格式设为消息段数组，然后在同一个终端里设置环境变量并启动运行时：
+要运行 QQ + Harness 多轮对话演示，在项目根目录将 [config.example.yaml](config.example.yaml) 复制为 `config.yaml`（已有文件直接编辑）。将原 `TEST_QQ` 的值移入 `actor.response.private_allowlist`，每个 QQ 号都用引号括起。将 `napcat.url` 改为实际的 WebSocket 地址，并将 NapCat 的消息上报格式设为消息段数组。在 PowerShell 中设置配置指定的密钥环境变量并启动。以下命令使用示例中的变量名。
 
 ```powershell
 $env:NAPCAT_TOKEN = [System.Net.NetworkCredential]::new("", (Read-Host "请输入 NapCat Token" -AsSecureString)).Password
 $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "请输入 DeepSeek API Key" -AsSecureString)).Password
-$env:TEST_QQ = Read-Host "请输入允许私聊测试的 QQ 号"
 uv run python -m lunia.core.runtime
 ```
 
-启动后会连接 QQ，输出聊天日志，并开启基于 `ConvService` 的多轮文本回复与被戳回戳演示，按 `Ctrl+C` 停止。如需查看完整 LLM 请求与响应日志，可在运行前设置 `$env:LUNIA_DEBUG = "1"`；如需关闭 `logs/lunia.log` 写入，可设置 `$env:LUNIA_FILE_LOG = "0"`。当前 `core/runtime.py` 固定连接 `ws://127.0.0.1:3799` 并使用 DeepSeek 兼容端点；程序不会自动读取 `.env` 文件，环境变量需要在终端中显式设置（`.env.example` 仅记录日志开关说明，VS Code 集成终端会按工作区配置加载 `.env`）。
+启动后会连接 QQ，输出聊天日志，并开启基于 `ConvService` 的多轮回复与被戳回戳演示。按 `Ctrl+C` 停止。可通过 `$env:LUNIA_DEBUG = "1"` 查看 LLM 调试日志，或通过 `$env:LUNIA_FILE_LOG = "0"` 关闭文件日志。程序从进程环境读取变量，VS Code 集成终端可按工作区配置加载 `.env`。
 
 无需连接 QQ 即可运行终端多轮文本联调（`uv run python -m tests.manual.harness_chat`）、视觉模型读图联调（`uv run python -m tests.manual.vision_chat`）、工具循环联调（`uv run --with tzdata python -m tests.manual.tool_chat`）或流式多轮工具联调（`uv run --with tzdata python -m tests.manual.stream_chat`）。`uv run pytest` 默认只运行离线自动化测试。运行配置见[开发指南](docs/development.md)。
 

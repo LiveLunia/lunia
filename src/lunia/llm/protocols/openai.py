@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import AsyncGenerator
 from time import perf_counter
+from typing import cast
 
 from openai import AsyncOpenAI, omit
 from openai.types.chat import (
@@ -19,6 +20,7 @@ from openai.types.chat import (
     ChatCompletionToolMessageParam,
     ChatCompletionUserMessageParam,
 )
+from openai.types.shared import ReasoningEffort
 
 from lunia.core.logging import get_opt_in_debug_logger
 from lunia.llm.models import (
@@ -389,6 +391,9 @@ class OpenAICompatibleClient:
         messages: list[Message],
         max_tokens: int | None = None,
         tools: tuple[ToolDefinition, ...] = (),
+        *,
+        temperature: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         """发起非流式 Chat Completions 请求并校验返回终态、消息与用量。"""
         payload = await to_openai_messages(messages, self._resources)
@@ -398,7 +403,11 @@ class OpenAICompatibleClient:
         response = await self._client.chat.completions.create(
             model=model,
             messages=payload,
-            max_tokens=max_tokens,
+            max_tokens=max_tokens if max_tokens is not None else omit,
+            temperature=temperature if temperature is not None else omit,
+            reasoning_effort=cast(ReasoningEffort, reasoning_effort)
+            if reasoning_effort is not None
+            else omit,
             tools=tool_payload if tool_payload is not None else omit,
         )
         elapsed = perf_counter() - started
@@ -457,6 +466,9 @@ class OpenAICompatibleClient:
         messages: list[Message],
         max_tokens: int | None = None,
         tools: tuple[ToolDefinition, ...] = (),
+        *,
+        temperature: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncGenerator[StreamEvent]:
         """发起流式 Chat Completions 请求，持续产出标准化 StreamEvent。
 
@@ -472,7 +484,11 @@ class OpenAICompatibleClient:
         stream = await self._client.chat.completions.create(
             model=model,
             messages=payload,
-            max_tokens=max_tokens,
+            max_tokens=max_tokens if max_tokens is not None else omit,
+            temperature=temperature if temperature is not None else omit,
+            reasoning_effort=cast(ReasoningEffort, reasoning_effort)
+            if reasoning_effort is not None
+            else omit,
             tools=tool_payload if tool_payload is not None else omit,
             stream=True,
             stream_options={"include_usage": True},

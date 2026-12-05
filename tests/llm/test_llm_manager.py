@@ -78,12 +78,16 @@ def test_llm_manager_routes_model(
                     messages=request.messages,
                     max_tokens=None,
                     tools=(),
+                    temperature=None,
+                    reasoning_effort=None,
                 ),
                 call(
                     model="deepseek-flash",
                     messages=request.messages,
                     max_tokens=64,
                     tools=(),
+                    temperature=None,
+                    reasoning_effort=None,
                 ),
             ]
         finally:
@@ -532,8 +536,7 @@ def test_tool_call_round_trip_preserves_wire_payload_and_debug_logs(
         {"messages": [user, assistant, feedback], "tools": expected_tools},
     ]
     assert payloads == [
-        {"model": "offline-model", "max_tokens": None, **request}
-        for request in expected_requests
+        {"model": "offline-model", **request} for request in expected_requests
     ]
     logs = [record.getMessage() for record in caplog.records if record.name == logger]
     assert all(

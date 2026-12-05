@@ -32,13 +32,18 @@ class ChatDemo:
         self,
         harness: ConvService,
         actions: ActionRouter,
-        test_qq: str,
         resources: ResourceStore,
+        *,
+        chat_model: str,
+        private_allowlist: tuple[str, ...],
+        group_trigger: str,
     ) -> None:
         self._harness = harness
         self._actions = actions
-        self._test_qq = test_qq
         self._resources = resources
+        self._chat_model = chat_model
+        self._private_allowlist = frozenset(private_allowlist)
+        self._group_trigger = group_trigger.casefold()
 
     def _to_content(
         self,
@@ -94,12 +99,15 @@ class ChatDemo:
             if isinstance(segment, TextSegment)
         ).strip()
 
-        if event.conversation_type == "group" and "lunia" not in text.lower():
+        if (
+            event.conversation_type == "group"
+            and self._group_trigger not in text.casefold()
+        ):
             return
 
         if (
             event.conversation_type == "private"
-            and event.conversation_id != self._test_qq
+            and event.conversation_id not in self._private_allowlist
         ):
             return
 
@@ -121,7 +129,7 @@ class ChatDemo:
                 return
 
             message = Message(role="user", content=content)
-            result = await self._harness.chat(key, message)
+            result = await self._harness.chat(key, message, model=self._chat_model)
             response = to_text(result.response.message)
 
             if not response.strip():

@@ -2,7 +2,7 @@
 
 ## 环境与命令
 
-项目使用 Python 3.13 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。运行依赖为 `httpx`、`jsonschema`、`openai` 和 `websockets`，开发依赖包含 `pytest` 和 `ruff`。
+项目使用 Python 3.13 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。
 
 在普通本机 PowerShell 中安装锁定依赖并验证入口：
 
@@ -18,26 +18,26 @@ uv run lunia
 uv run python -m lunia.core.runtime
 ```
 
-启动前需要本机运行已登录的 NapCat，开启 WebSocket 服务并将消息上报格式设为消息段数组，同时在当前终端设置 `NAPCAT_TOKEN`、`DEEPSEEK_API_KEY` 和 `TEST_QQ`。输入示例见 [README 快速开始](../README.md#环境要求与快速开始)。
+启动前按示例准备项目根目录的 `config.yaml`，并设置配置指定的密钥环境变量。输入示例见 [README 快速开始](../README.md#环境要求与快速开始)。
 
 ## 当前配置行为与调试日志
 
 | 配置或入口 | 实际行为 |
 | --- | --- |
-| `NAPCAT_TOKEN` | Runtime 和所有手动 NapCat 联调脚本从进程环境变量读取 |
-| `DEEPSEEK_API_KEY` | Runtime 启动入口和 `tests.manual.harness_chat` 从进程环境变量读取 |
-| `TEST_QQ` | Runtime 启动入口从进程环境变量读取，作为 `ChatDemo` 的私聊白名单 |
+| `NAPCAT_TOKEN` / `DEEPSEEK_API_KEY` | 示例配置使用的进程环境变量名。手动 NapCat 联调脚本和 `tests.manual.harness_chat` 分别直接读取对应变量 |
+| `actor.response` | `private_allowlist` 填入原 `TEST_QQ` 等带引号的 QQ 号，空列表关闭私聊回复。`group_trigger` 按子串匹配群消息，忽略大小写 |
 | `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL` | `tests.manual.vision_chat` 从进程环境变量读取，用于配置视觉模型的 OpenAI 兼容端点、密钥与模型 ID |
 | `TOOL_BASE_URL` / `TOOL_API_KEY` / `TOOL_MODEL` | `tests.manual.tool_chat` 从进程环境变量读取，用于配置支持工具调用的 OpenAI 兼容端点、密钥与模型 ID |
 | `STREAM_BASE_URL` / `STREAM_API_KEY` / `STREAM_MODEL` | `tests.manual.stream_chat` 从进程环境变量读取，用于配置支持流式工具调用的 OpenAI 兼容端点、密钥与模型 ID |
 | `LUNIA_FILE_LOG` | 默认启用并写入 `logs/lunia.log`（`DEBUG` 级）；仅当显式设为 `0` 时关闭文件日志 |
 | `LUNIA_DEBUG` | 默认关闭。设为 `1` 时控制台输出 `DEBUG` 日志，并开启各模块通过 `get_opt_in_debug_logger()` 声明的详细调试日志（如完整 LLM 请求、非流式响应、流式聚合响应与图片元信息；启用文件日志时也会写入 `logs/lunia.log`） |
-| Runtime 的 WebSocket 地址 | 固定为 `ws://127.0.0.1:3799`，不读取 `NAPCAT_URL` |
-| Runtime 的 LLM 与 Harness 配置 | 固定注册 `deepseek` Provider（`https://api.deepseek.com`）、`chat` 别名（`model_id="deepseek-flash"`）、默认系统提示词与 `max_turns=20` 的 `ConvService` |
+| `config.yaml` | 启动时读取 NapCat 地址和 Adapter ID、LLM Provider 和模型别名、聊天模型、系统提示词及 `harness.max_turns`。格式见 [config.example.yaml](../config.example.yaml) |
 | `tests.manual.napcat_cli` 的 `NAPCAT_URL` | 支持通过环境变量覆盖，默认 `ws://127.0.0.1:3799` |
 | 其余手动 NapCat 联调脚本地址 | 固定为 `ws://127.0.0.1:3799`（仅需要 `NAPCAT_TOKEN`） |
 | `.env` / `.env.example` | `.env.example` 已列出 `LUNIA_FILE_LOG` 与 `LUNIA_DEBUG` 说明；程序本身不自动加载 `.env`，普通 PowerShell 需显式设置环境变量 |
 | VS Code 终端 | `.vscode/settings.json` 启用了 `python.terminal.useEnvFile`，仅对 VS Code 集成终端有效 |
+
+`llm.models.<别名>.generation` 支持 `temperature`、`max_tokens` 和 `reasoning_effort`。显式请求参数优先，最终省略或为 `null` 的字段沿用 API 默认值。参数支持情况由远端 API 决定，思考模式与工具调用的组合也取决于远端协议。
 
 ### 调试日志能力
 
@@ -136,7 +136,7 @@ Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收�
 | `uv run python -m tests.manual.vision_chat` | `VISION_BASE_URL`、`VISION_API_KEY`、`VISION_MODEL` | 终端多模态读图多轮联调，支持输入本地图片路径（`FileSource` + 自动推断 `image/*` MIME）或可信 HTTP(S) 图片 URL（`URLSource`），首轮附带 `ImagePart`，后续轮次继续文本追问（输入 `/exit` 退出） |
 | `uv run --with tzdata python -m tests.manual.tool_chat` | `TOOL_BASE_URL`、`TOOL_API_KEY`、`TOOL_MODEL` | 通过 `ConvService` 多轮联调 `HarnessEngine` 的 `get_time` 工具执行、结果回填与 Turn 提交（输入 `/exit` 退出） |
 | `uv run --with tzdata python -m tests.manual.stream_chat` | `STREAM_BASE_URL`、`STREAM_API_KEY`、`STREAM_MODEL` | 通过 `ConvService.chat(..., stream=True, on_event=...)` 联调流式逐字输出、流式工具调用循环、首增量耗时与整轮累计 Usage（输入 `/exit` 退出） |
-| `uv run python -m lunia.core.runtime` | `NAPCAT_TOKEN`、`DEEPSEEK_API_KEY`、`TEST_QQ` | 联调 QQ → Harness 多轮文本对话 → QQ 的完整链路 |
+| `uv run python -m lunia.core.runtime` | `config.yaml` 指定的密钥变量 | 联调 QQ → Harness 多轮文本对话 → QQ 的完整链路 |
 
 在 `napcat_cli` 中按 `分类.方法名` 调用接口，例如 `message.get_msg`、`group.get_group_info`、`user.get_stranger_info`。由于封装包含发消息、修改群资料等写操作，除内置只读列表外的接口在执行前都会弹出二次确认。
 

@@ -95,6 +95,8 @@ class LLMRequest:
     messages: list[Message]
     max_tokens: int | None = None
     tools: tuple[ToolDefinition, ...] = ()
+    temperature: float | None = None
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import replace
 
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.models import LLMRequest, LLMResponse, StreamEvent
@@ -30,34 +31,48 @@ class LLMManager:
 
     def _resolve(
         self,
-        model: str,
-    ) -> tuple[ModelConfig, OpenAICompatibleClient]:
-        """根据模型别名查找模型配置与协议客户端。"""
+        request: LLMRequest,
+    ) -> tuple[LLMRequest, OpenAICompatibleClient]:
         if self._closed:
             raise RuntimeError("LLMManager 已关闭")
 
-        config = self._models.get(model)
+        config = self._models.get(request.model)
         if config is None:
-            raise LookupError(f"未知模型别名: {model}")
+            raise LookupError(f"未知模型别名: {request.model}")
 
         client = self._clients.get(config.provider)
         if client is None:
             raise LookupError(f"未知 LLM Provider: {config.provider}")
 
-        return config, client
+        resolved = replace(
+            request,
+            model=config.model_id,
+            max_tokens=request.max_tokens
+            if request.max_tokens is not None
+            else config.max_tokens,
+            temperature=request.temperature
+            if request.temperature is not None
+            else config.temperature,
+            reasoning_effort=request.reasoning_effort
+            if request.reasoning_effort is not None
+            else config.reasoning_effort,
+        )
+        return resolved, client
 
     async def complete(
         self,
         request: LLMRequest,
     ) -> LLMResponse:
         """执行非流式模型请求，直接返回完整的 LLMResponse。"""
-        config, client = self._resolve(request.model)
+        request, client = self._resolve(request)
 
         return await client.complete(
-            model=config.model_id,
+            model=request.model,
             messages=request.messages,
             max_tokens=request.max_tokens,
             tools=request.tools,
+            temperature=request.temperature,
+            reasoning_effort=request.reasoning_effort,
         )
 
     async def stream(
@@ -65,13 +80,15 @@ class LLMManager:
         request: LLMRequest,
     ) -> AsyncGenerator[StreamEvent]:
         """执行流式模型请求，以异步生成器逐条转发协议层的标准化 StreamEvent。"""
-        config, client = self._resolve(request.model)
+        request, client = self._resolve(request)
 
         events = client.stream(
-            model=config.model_id,
+            model=request.model,
             messages=request.messages,
             max_tokens=request.max_tokens,
             tools=request.tools,
+            temperature=request.temperature,
+            reasoning_effort=request.reasoning_effort,
         )
 
         # 通过 aclosing 确保调用方提前退出、取消或抛错时立即关闭下游生成器与 HTTP 流。

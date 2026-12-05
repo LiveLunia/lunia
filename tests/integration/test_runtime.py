@@ -6,6 +6,7 @@ import pytest
 
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
+from lunia.config import ActorConfig, NapCatConfig, RuntimeConfig
 from lunia.core.events.models import (
     ConversationType,
     EventEnvelope,
@@ -15,10 +16,29 @@ from lunia.core.events.models import (
 )
 from lunia.core.runtime import Runtime
 from lunia.harness import SessionKey, Turn
-from lunia.llm import LLMRequest, LLMResponse, Message
+from lunia.llm import LLMRequest, LLMResponse, Message, ModelConfig, ProviderConfig
 from lunia.llm.models import TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.resources.models import BytesSource
+
+
+@pytest.fixture
+def runtime_config() -> RuntimeConfig:
+    return RuntimeConfig(
+        napcat=NapCatConfig("offline-napcat", "ws://primary.invalid", "test-token"),
+        providers={
+            "offline": ProviderConfig("https://offline.invalid", "test-key"),
+        },
+        models={"configured-chat": ModelConfig("offline", "offline-model")},
+        max_turns=1,
+        actor=ActorConfig(
+            name="小鸽子",
+            system_prompt="离线系统提示词",
+            chat_model="configured-chat",
+            private_allowlist=("2", "7"),
+            group_trigger="Pigeon",
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -27,6 +47,7 @@ from lunia.resources.models import BytesSource
     ids=["group", "private", "empty-filtered-reply"],
 )
 def test_napcat_events_reach_runtime_consumers(
+    runtime_config: RuntimeConfig,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     conversation_type: ConversationType,
@@ -35,8 +56,8 @@ def test_napcat_events_reach_runtime_consumers(
     logger_name = "lunia.demo.chat_events"
     caplog.set_level(logging.INFO, logger=logger_name)
     is_group = conversation_type == "group"
-    text = "Hello Lunia" if is_group else "Hello from private chat"
-    follow_up = "Lunia, remember me?"
+    text = "Hello Pigeon" if is_group else "Hello from private chat"
+    follow_up = "Pigeon, remember me?"
     first_reply_parts = (
         () if empty_first_reply else (TextPart("离线模型"), TextPart("回复"))
     )
@@ -53,20 +74,19 @@ def test_napcat_events_reach_runtime_consumers(
             side_effect=[
                 LLMResponse(
                     message=first_assistant,
-                    model="deepseek-flash",
+                    model="offline-model",
                     finish_reason="content_filter" if empty_first_reply else "stop",
                 ),
                 LLMResponse(
                     message=second_assistant,
-                    model="deepseek-flash",
+                    model="offline-model",
                     finish_reason="stop",
                 ),
             ]
         )
         monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
-        runtime = Runtime(
-            napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
-        )
+        runtime = Runtime(runtime_config)
+        assert runtime.adapter.adapter_id == "offline-napcat"
         assert runtime.tool_registry.definitions() == ()
         source = NapCatAdapter("secondary", runtime.bus, source_url, "test-token")
         runtime.register_adapter(source)
@@ -165,31 +185,31 @@ def test_napcat_events_reach_runtime_consumers(
         with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
-        system = Message(
-            role="system", content=(TextPart("你是小鸽子，一个自然可爱的虚拟角色。"),)
-        )
+        system = Message(role="system", content=(TextPart("离线系统提示词"),))
         first_user = Message(role="user", content=(TextPart(text),))
         first_turn = [] if empty_first_reply else [first_user, first_assistant]
         second_user = Message(role="user", content=(TextPart(follow_up),))
         assert [call.kwargs for call in complete.await_args_list] == [
             {
-                "model": "deepseek-flash",
+                "model": "offline-model",
                 "max_tokens": None,
                 "tools": (),
+                "temperature": None,
+                "reasoning_effort": None,
                 "messages": [system, first_user],
             },
             {
-                "model": "deepseek-flash",
+                "model": "offline-model",
                 "max_tokens": None,
                 "tools": (),
+                "temperature": None,
+                "reasoning_effort": None,
                 "messages": [system, *first_turn, second_user],
             },
         ]
         conversation_id = "10" if is_group else "2"
         key = SessionKey("secondary", conversation_type, conversation_id)
-        expected_turns = [Turn(tuple(first_turn))] if first_turn else []
         assert runtime.session_store.get_or_create(key).turns == [
-            *expected_turns,
             Turn((second_user, second_assistant)),
         ]
         assert len(own_messages) == len(replies)
@@ -229,6 +249,7 @@ def test_napcat_events_reach_runtime_consumers(
             {"group_id": "10", "user_id": "2"} if is_group else {"user_id": "2"}
         )
         (main_client,) = main_clients
+        assert main_client.url == "ws://primary.invalid"
         poke_url = main_client.url if is_group else source_url
         assert [call for call in api_calls if call[1] == "send_poke"] == [
             (poke_url, "send_poke", poke_params, 10.0)
@@ -266,11 +287,10 @@ def test_napcat_events_reach_runtime_consumers(
 def test_runtime_releases_owned_resources(
     monkeypatch: pytest.MonkeyPatch,
     start_fails: bool,
+    runtime_config: RuntimeConfig,
 ) -> None:
     async def scenario() -> None:
-        runtime = Runtime(
-            napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
-        )
+        runtime = Runtime(runtime_config)
         resource = runtime.resources.register(BytesSource(b"offline"))
         monkeypatch.setattr(NapCatClient, "run", AsyncMock())
         try:
@@ -303,11 +323,10 @@ def test_runtime_drains_replies_before_closing_connection(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     bus_close_fails: bool,
+    runtime_config: RuntimeConfig,
 ) -> None:
     async def scenario() -> None:
-        runtime = Runtime(
-            napcat_token="test-token", deepseek_api_key="test-key", test_qq="2"
-        )
+        runtime = Runtime(runtime_config)
         connected = asyncio.Event()
         generating = asyncio.Event()
         bus_stopped = asyncio.Event()
@@ -332,7 +351,7 @@ def test_runtime_drains_replies_before_closing_connection(
             assert await runtime.resources.read(resource.id) == image_data
             return LLMResponse(
                 message=Message(role="assistant", content=(TextPart("排空期间回复"),)),
-                model="deepseek-flash",
+                model="offline-model",
                 finish_reason="stop",
             )
 

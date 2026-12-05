@@ -79,7 +79,8 @@ async def frames(*items: bytes) -> AsyncGenerator[bytes]:
 @asynccontextmanager
 async def offline_manager(
     monkeypatch: pytest.MonkeyPatch,
-    *bodies: Body,
+    *bodies: Body | httpx2.Response,
+    model: ModelConfig | None = None,
 ) -> AsyncIterator[tuple[LLMManager, list[httpx2.Request]]]:
     url = "https://model.invalid"
     key = "offline-key"
@@ -88,6 +89,8 @@ async def offline_manager(
     def respond(request: httpx2.Request) -> httpx2.Response:
         body = bodies[len(requests)]
         requests.append(request)
+        if isinstance(body, httpx2.Response):
+            return body
         return httpx2.Response(
             200, headers={"content-type": "text/event-stream"}, stream=body
         )
@@ -105,7 +108,7 @@ async def offline_manager(
         )
         manager = LLMManager(
             {"offline": ProviderConfig(url, key)},
-            {"chat": ModelConfig("offline", MODEL)},
+            {"chat": model or ModelConfig("offline", MODEL)},
             resources,
         )
         _ = cleanup.push_async_callback(manager.close)
@@ -156,7 +159,6 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
         (request,) = requests
         assert json.loads(request.content) == {
             "model": MODEL,
-            "max_tokens": None,
             "messages": [
                 {"role": "system", "content": "System"},
                 {"role": "user", "content": "Hello"},
@@ -179,6 +181,96 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
     (entry,) = info
     assert MODEL in entry and "finish_reason=stop" in entry
     assert "total_tokens=6" in entry and "elapsed=" in entry
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+def test_tool_loop_preserves_generation_params(
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    override: bool,
+) -> None:
+    call = {
+        "id": "call_lookup",
+        "type": "function",
+        "function": {"name": "lookup", "arguments": "{}"},
+    }
+    tool_reply = "Tool result"
+    answer = "Done"
+
+    def completion(message: dict[str, object], finish: str) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "id": "offline",
+                "object": "chat.completion",
+                "created": 1,
+                "model": MODEL,
+                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            },
+        )
+
+    async def lookup(_arguments: dict[str, object]) -> str:
+        return tool_reply
+
+    async def scenario() -> None:
+        tool_message: dict[str, object] = {"role": "assistant", "content": None}
+        if stream:
+            body = Body(
+                frames(
+                    chunk({"tool_calls": [{"index": 0, **call}]}, finish="tool_calls"),
+                    DONE,
+                )
+            )
+            final = Body(frames(chunk({"content": answer}, finish="stop"), DONE))
+        else:
+            body = completion({**tool_message, "tool_calls": [call]}, "tool_calls")
+            final = completion({"role": "assistant", "content": answer}, "stop")
+
+        registry = ToolRegistry()
+        tool = ToolDefinition("lookup", "Look up a value", {})
+        registry.register(Tool(tool, lookup))
+        model = ModelConfig(
+            "offline",
+            MODEL,
+            max_tokens=512,
+            temperature=0.7,
+            reasoning_effort="high",
+        )
+        request = LLMRequest(
+            "chat",
+            [QUESTION],
+            tools=(tool,),
+            max_tokens=128 if override else None,
+            temperature=0 if override else None,
+            reasoning_effort="custom-effort" if override else None,
+        )
+        async with offline_manager(monkeypatch, body, final, model=model) as (
+            manager,
+            requests,
+        ):
+            engine = HarnessEngine(manager, ToolExecutor(registry))
+            result = await engine.run(request, stream=stream)
+
+        assert result.response.message.content == (TextPart(answer),)
+        assert request.messages == [QUESTION]
+        assert len(requests) == 2
+        payloads = [json.loads(item.content) for item in requests]
+        for payload in payloads:
+            assert payload["model"] == MODEL
+            assert payload["max_tokens"] == (128 if override else 512)
+            assert payload["reasoning_effort"] == (
+                "custom-effort" if override else "high"
+            )
+            assert payload.get("stream", False) is stream
+            assert payload["temperature"] == (0 if override else 0.7)
+
+        assert payloads[1]["messages"][1:] == [
+            {**tool_message, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_lookup", "content": tool_reply},
+        ]
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("reason", ["tool_calls", "length", "content_filter"])
