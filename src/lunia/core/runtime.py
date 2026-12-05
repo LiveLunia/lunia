@@ -2,6 +2,7 @@ import asyncio
 from contextlib import AsyncExitStack
 from functools import partial
 
+from lunia.actor.actor import Actor, ActorIdentity
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.config import ConfigError, RuntimeConfig, load_config
 from lunia.core.actions.router import ActionRouter
@@ -12,7 +13,6 @@ from lunia.core.events.dispatcher import EventDispatcher
 from lunia.core.events.models import EventKind
 from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
-from lunia.demo.chat import ChatDemo
 from lunia.demo.chat_events import log_chat_event, reply_to_poke
 from lunia.harness import ConvService, HarnessEngine, SessionStore
 from lunia.llm.manager import LLMManager
@@ -73,11 +73,30 @@ class Runtime:
         self.harness = ConvService(
             engine=self.harness_engine,
             store=self.session_store,
-            system_prompt=config.actor.system_prompt,
             max_turns=config.max_turns,
         )
 
+        # 创建 Actor
+        self.actor = Actor(
+            identity=ActorIdentity(
+                id=config.actor.id,
+                name=config.actor.name,
+            ),
+            chat_model=config.actor.chat_model,
+            system_prompt=config.actor.system_prompt,
+            private_allowlist=config.actor.private_allowlist,
+            group_trigger=config.actor.group_trigger,
+            providers_by_adapter=providers_by_adapter,
+            user_resolver=self.user_resolver,
+            conversation_resolver=self.conver_resolver,
+            harness=self.harness,
+            actions=self.action_router,
+        )
+
         # 创建事件消费者
+        self.actor_consumer = AsyncConsumer(
+            self.actor.handle,
+        )
         self.chat_consumer = AsyncConsumer(
             partial(
                 log_chat_event,
@@ -89,24 +108,14 @@ class Runtime:
         self.poke_consumer = AsyncConsumer(
             partial(reply_to_poke, actions=self.action_router)
         )
-        self.chat_demo = ChatDemo(
-            harness=self.harness,
-            actions=self.action_router,
-            resources=self.resources,
-            chat_model=config.actor.chat_model,
-            private_allowlist=config.actor.private_allowlist,
-            group_trigger=config.actor.group_trigger,
-        )
-        self.message_consumer = AsyncConsumer(self.chat_demo.handle)
 
         # 订阅事件
         chat_kinds: tuple[EventKind, ...] = ("chat.message", "chat.poke", "chat.recall")
         for kind in chat_kinds:
             self.dispatcher.subscribe(kind, self.chat_consumer.receive)
+            self.dispatcher.subscribe(kind, self.actor_consumer.receive)
 
         self.dispatcher.subscribe("chat.poke", self.poke_consumer.receive)
-
-        self.dispatcher.subscribe("chat.message", self.message_consumer.receive)
 
     def register_adapter(self, adapter: NapCatAdapter) -> None:
         """注册实例提供的能力。"""
@@ -116,9 +125,9 @@ class Runtime:
         try:
             await self.bus.start()
 
+            self.actor_consumer.start()
             self.chat_consumer.start()
             self.poke_consumer.start()
-            self.message_consumer.start()
 
             await self.adapter.start()
             await self.adapter.run()
@@ -138,9 +147,9 @@ class Runtime:
             cleanup.push_async_callback(self.resources.close)
             cleanup.push_async_callback(self.llm.close)
             cleanup.push_async_callback(self.adapter.stop)
-            cleanup.push_async_callback(self.message_consumer.stop)
             cleanup.push_async_callback(self.poke_consumer.stop)
             cleanup.push_async_callback(self.chat_consumer.stop)
+            cleanup.push_async_callback(self.actor_consumer.stop)
             cleanup.push_async_callback(self.bus.stop)
             cleanup.callback(self.adapter.stop_accepting_events)
 

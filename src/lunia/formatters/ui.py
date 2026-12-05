@@ -6,6 +6,7 @@ from lunia.core.events.models import (
     JsonSegment,
     MessageEvent,
     MessageSegment,
+    Platform,
     PokeEvent,
     RecallEvent,
     RecordSegment,
@@ -14,6 +15,15 @@ from lunia.core.events.models import (
     UnknownSegment,
     VideoSegment,
 )
+
+PLATFORM_NAMES: dict[Platform, str] = {
+    "qq": "QQ",
+    "wechat": "WeChat",
+    "telegram": "Telegram",
+    "discord": "Discord",
+    "web": "Web",
+    "cli": "CLI",
+}
 
 
 def format_segments(segments: tuple[MessageSegment, ...]) -> str:
@@ -31,8 +41,8 @@ def format_segments(segments: tuple[MessageSegment, ...]) -> str:
             case AtSegment(target_id=target):
                 name = "全体成员" if target == "all" else target
                 parts.append(f"@{name} ")
-            case ReplySegment(message_id=message_id):
-                parts.append(f"\n↳ [引用消息 {message_id}]\n")
+            case ReplySegment():
+                parts.append("\n↳ [引用消息, 尚未展开]\n")
             case ImageSegment():
                 parts.append("[图片]")
             case RecordSegment():
@@ -73,6 +83,31 @@ def format_conversation_name(
     return conversation_name or f"({conversation_id})未知会话"
 
 
+def format_location(event: ChatEvent) -> str:
+    """处理会话位置"""
+    platform = PLATFORM_NAMES[event.platform]
+
+    match event.conversation_type:
+        case "group":
+            name = format_conversation_name(
+                event.conversation_id,
+                event.conversation_name,
+            )
+            location = f"[{platform}][群聊 | {name}]"
+
+        case "channel":
+            name = format_conversation_name(
+                event.conversation_id,
+                event.conversation_name,
+            )
+            location = f"[{platform}][频道 | {name}]"
+
+        case "private":
+            location = f"[{platform}][私聊]"
+
+    return location
+
+
 def format_chat_event(event: ChatEvent) -> str:
     """转换聊天字段为可读UI文本"""
     actor = (
@@ -85,14 +120,7 @@ def format_chat_event(event: ChatEvent) -> str:
         )
     )
 
-    if event.conversation_type == "group":
-        group_name = format_conversation_name(
-            event.conversation_id,
-            event.conversation_name,
-        )
-        location = f"[群聊 | {group_name}]"
-    else:
-        location = "[私聊]"
+    location = format_location(event)
 
     if isinstance(event, MessageEvent):
         content = format_segments(event.payload.segments)

@@ -1,11 +1,20 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from lunia.llm.models import LLMResponse, Message, StreamEvent, Usage
 
 # 流式事件异步回调契约：按到达顺序依次 await 调用，仅用于实时观测/呈现，
 # 不代表当前 Turn 已提交；回调抛异常或被取消时会中止当前流并触发底层流关闭。
 type StreamHandler = Callable[[StreamEvent], Awaitable[None]]
+
+type PromptPosition = Literal["system"] | int
+
+
+@dataclass(frozen=True, slots=True)
+class PromptInjection:
+    content: str
+    position: PromptPosition = "system"
 
 
 @dataclass(frozen=True, slots=True)

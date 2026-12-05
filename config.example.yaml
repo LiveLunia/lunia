@@ -1,35 +1,36 @@
 napcat:
-  adapter_id: "main"
-  url: "ws://127.0.0.1:13799"
-  token_env: "NAPCAT_TOKEN"
+    adapter_id: "main"
+    url: "ws://127.0.0.1:13799"
+    token_env: "NAPCAT_TOKEN"
 
 llm:
-  providers:
-    deepseek:
-      base_url: "https://api.deepseek.com"
-      api_key_env: "DEEPSEEK_API_KEY"
+    providers:
+        deepseek:
+            base_url: "https://api.deepseek.com"
+            api_key_env: "DEEPSEEK_API_KEY"
 
-  models:
-    chat:
-      provider: "deepseek"
-      model_id: "deepseek-flash"
-      generation:
-        temperature: null
-        max_tokens: null
-        reasoning_effort: null
+    models:
+        chat:
+            provider: "deepseek"
+            model_id: "deepseek-flash"
+            generation:
+                temperature: null
+                max_tokens: null
+                reasoning_effort: null
 
 harness:
-  max_turns: 20
+    max_turns: 20
 
 actor:
-  name: "小鸽子"
-  system_prompt: |
-    你是小鸽子，一个自然可爱的虚拟角色。
+    id: "columbula"
+    name: "小鸽子"
+    system_prompt: |
+        你是小鸽子，一个自然可爱的虚拟角色。
 
-  chat_model: "chat"
+    chat_model: "chat"
 
-  response:
-    private_allowlist:
-      # 填入原 TEST_QQ 的值。每个 QQ 号都要加引号。
-      - "YOUR_QQ_ID"
-    group_trigger: "lunia"
+    response:
+        private_allowlist:
+            # 填入原 TEST_QQ 的值。每个 QQ 号都要加引号。
+            - "YOUR_QQ_ID"
+        group_trigger: "lunia"

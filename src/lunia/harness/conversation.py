@@ -1,7 +1,7 @@
 from lunia.llm.models import LLMRequest, Message, TextPart, ToolDefinition
 
 from .engine import HarnessEngine
-from .models import HarnessResult, StreamHandler, Turn
+from .models import HarnessResult, PromptInjection, StreamHandler, Turn
 from .session import SessionKey, SessionStore
 
 
@@ -12,7 +12,6 @@ class ConvService:
         self,
         engine: HarnessEngine,
         store: SessionStore,
-        system_prompt: str,
         max_turns: int = 20,
     ) -> None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int):
@@ -22,7 +21,6 @@ class ConvService:
 
         self._engine = engine
         self._store = store
-        self._system_prompt = system_prompt
         self._max_turns = max_turns
 
     async def chat(
@@ -32,6 +30,7 @@ class ConvService:
         model: str = "chat",
         tools: tuple[ToolDefinition, ...] = (),
         *,
+        injections: tuple[PromptInjection, ...] = (),
         stream: bool = False,
         on_event: StreamHandler | None = None,
     ) -> HarnessResult:
@@ -45,11 +44,26 @@ class ConvService:
         session = self._store.get_or_create(key)
 
         async with session.lock:
-            system = Message(role="system", content=(TextPart(self._system_prompt),))
+            system_prompts: list[str] = []
 
-            if message.role != "user":
-                raise ValueError("Expected a user message")
-            messages = [system, *session.get_messages(), message]
+            for injection in injections:
+                if injection.position != "system":
+                    raise NotImplementedError("暂不支持深度注入")
+
+                system_prompts.append(injection.content)
+
+            messages: list[Message] = []
+
+            if system_prompts:
+                messages.append(
+                    Message(
+                        role="system",
+                        content=(TextPart("\n\n".join(system_prompts)),),
+                    )
+                )
+
+            messages.extend(session.get_messages())
+            messages.append(message)
 
             request = LLMRequest(
                 model=model,

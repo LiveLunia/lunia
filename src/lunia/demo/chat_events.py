@@ -7,6 +7,7 @@ from lunia.core.logging import get_logger
 from lunia.core.providers import AdapterProviders
 from lunia.formatters.ui import format_chat_event
 from lunia.resolvers.conversation import ConversationResolver
+from lunia.resolvers.event import resolve_event
 from lunia.resolvers.username import UserNameResolver
 
 logger = get_logger(__name__)
@@ -19,20 +20,14 @@ async def log_chat_event(
     user_resolver: UserNameResolver,
     conversation_resolver: ConversationResolver,
 ) -> None:
-    event = envelope.event
-    if envelope.adapter_id is not None:
-        providers = providers_by_adapter.get(envelope.adapter_id)
+    resolved = await resolve_event(
+        envelope,
+        providers_by_adapter=providers_by_adapter,
+        user_resolver=user_resolver,
+        conversation_resolver=conversation_resolver,
+    )
 
-        if providers is not None:
-            if providers.user is not None:
-                await user_resolver.fetch_missing(event, providers.user)
-
-            if providers.conversation is not None:
-                await conversation_resolver.fetch_missing(event, providers.conversation)
-
-    resolved = user_resolver.resolve(event)
-    resolved = conversation_resolver.resolve(resolved)
-    logger.info("%s", format_chat_event(resolved))
+    logger.info("%s", format_chat_event(resolved.event))
 
 
 async def reply_to_poke(envelope: EventEnvelope, *, actions: ActionRouter) -> None:

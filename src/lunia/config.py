@@ -24,6 +24,7 @@ class NapCatConfig:
 
 @dataclass(frozen=True, slots=True)
 class ActorConfig:
+    id: str
     name: str
     system_prompt: str
     chat_model: str
@@ -192,6 +193,7 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
         models=models,
         max_turns=_positive_int(harness.get("max_turns"), "harness.max_turns"),
         actor=ActorConfig(
+            id=_text(actor.get("id"), "actor.id"),
             name=_text(actor.get("name"), "actor.name"),
             system_prompt=_text(actor.get("system_prompt"), "actor.system_prompt"),
             chat_model=chat_model,
