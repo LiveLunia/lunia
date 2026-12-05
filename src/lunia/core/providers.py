@@ -34,9 +34,20 @@ class UserProvider(Protocol):
     ) -> tuple[str | None, str | None] | None: ...
 
 
+class ConversationProvider(Protocol):
+    """查询群聊昵称和当前会话中的别名"""
+
+    async def get_conversation_name(
+        self,
+        conversation_type: ConversationType,
+        conversation_id: str,
+    ) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class AdapterProviders:
     """一个 Adapter 实例对上层提供的能力。"""
 
     message: MessageProvider | None = None
     user: UserProvider | None = None
+    conversation: ConversationProvider | None = None

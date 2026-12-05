@@ -196,10 +196,13 @@ def parse_poke(data: dict[str, Any]) -> PokeEvent:
         if isinstance(item, dict) and item.get("type") == "nor"
     ]
 
+    is_group = data.get("group_id") is not None
+    actor_id = str(data["user_id"] if is_group else data["sender_id"])
+
     return PokeEvent(
         **_parse_base(
             data,
-            actor_id=str(data["user_id"]),
+            actor_id=actor_id,
         ),
         payload=PokePayload(
             target_id=str(data["target_id"]),

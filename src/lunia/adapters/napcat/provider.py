@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessageResult
@@ -7,14 +7,23 @@ from lunia.core.logging import get_logger
 
 from .api import NapCatAPI
 
+type MessageSentHandler = Callable[
+    [ConversationType, str, str, str],
+    None,
+]
+
+
 logger = get_logger(__name__)
 
 
 class NapCatMessageProvider:
     """将平台无关的消息与戳一戳操作映射到 NapCat 消息接口。"""
 
-    def __init__(self, api: NapCatAPI) -> None:
+    def __init__(
+        self, api: NapCatAPI, on_message_sent: MessageSentHandler | None = None
+    ) -> None:
         self._api = api
+        self._on_message_sent = on_message_sent
 
     async def send_message(
         self,
@@ -38,13 +47,28 @@ class NapCatMessageProvider:
             raise ValueError(f"不支持的会话类型: {conversation_type}")
 
         _require_success("send_msg", response)
+
         data = response.get("data")
         message_id: object = data.get("message_id") if isinstance(data, dict) else None
-        if isinstance(message_id, str) and message_id:
-            return SendMessageResult(message_id)
+
         if type(message_id) is int:
-            return SendMessageResult(str(message_id))
-        return SendMessageResult()
+            message_id = str(message_id)
+
+        if not isinstance(message_id, str) or not message_id:
+            return SendMessageResult()
+
+        if self._on_message_sent is not None:
+            try:
+                self._on_message_sent(
+                    conversation_type,
+                    conversation_id,
+                    content,
+                    message_id,
+                )
+            except Exception:
+                logger.exception("自身消息事件回流失败")
+
+        return SendMessageResult(message_id)
 
     async def send_poke(
         self,
@@ -118,6 +142,48 @@ class NapCatUserProvider:
 
         except Exception:
             logger.exception("NapCat 用户资料查询失败")
+            return None
+
+
+class NapCatConversationProvider:
+    """通过 NapCat API 提供群聊名称信息。"""
+
+    def __init__(self, api: NapCatAPI) -> None:
+        self._api = api
+
+    async def get_conversation_name(
+        self,
+        conversation_type: ConversationType,
+        conversation_id: str,
+    ) -> str | None:
+        try:
+            if conversation_type == "group":
+                response = await self._api.group.get_group_info(
+                    group_id=conversation_id,
+                )
+
+            else:
+                return None
+
+            if response.get("status") != "ok":
+                return None
+            if response.get("retcode") != 0:
+                return None
+
+            data = response.get("data")
+
+            if not isinstance(data, dict):
+                return None
+
+            conversation_name = data.get("group_name")
+
+            if not isinstance(conversation_name, str):
+                conversation_name = None
+
+            return conversation_name
+
+        except Exception:
+            logger.exception("NapCat 群聊资料查询失败")
             return None
 
 

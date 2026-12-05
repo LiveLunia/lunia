@@ -1,11 +1,24 @@
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessage
 from lunia.core.actions.router import ActionRouter
-from lunia.core.events.models import EventEnvelope, MessageEvent, TextSegment
+from lunia.core.events.models import (
+    EventEnvelope,
+    ImageSegment,
+    MessageEvent,
+    MessageSegment,
+    TextSegment,
+)
 from lunia.core.logging import get_logger
 from lunia.harness.conversation import ConvService
 from lunia.harness.session import SessionKey
-from lunia.llm.models import Message, TextPart, to_text
+from lunia.llm.models import (
+    ContentPart,
+    ImagePart,
+    Message,
+    TextPart,
+    to_text,
+)
+from lunia.resources.store import ResourceStore, URLSource
 
 logger = get_logger(__name__)
 
@@ -18,10 +31,36 @@ class ChatDemo:
         harness: ConvService,
         actions: ActionRouter,
         test_qq: str,
+        resources: ResourceStore,
     ) -> None:
         self._harness = harness
         self._actions = actions
         self._test_qq = test_qq
+        self._resources = resources
+
+    def _to_content(
+        self,
+        segments: tuple[MessageSegment, ...],
+    ) -> tuple[ContentPart, ...]:
+        """将事件消息段转换为模型输入内容。"""
+        content: list[ContentPart] = []
+        for segment in segments:
+            match segment:
+                case TextSegment(text=text):
+                    content.append(TextPart(text=text))
+
+                case ImageSegment(url=url):
+                    if url and url.lower().startswith(("http://", "https://")):
+                        source = URLSource(url)
+                        resource = self._resources.register(source=source)
+                        content.append(ImagePart(resource.id))
+                    else:
+                        logger.warning("图片缺少有效 URL，跳过该消息段")
+
+                case _:
+                    pass
+
+        return tuple(content)
 
     async def handle(self, envelope: EventEnvelope) -> None:
         """处理聊天事件并调用 LLM 回复。"""
@@ -43,9 +82,6 @@ class ChatDemo:
             if isinstance(segment, TextSegment)
         ).strip()
 
-        if not text:
-            return
-
         if event.conversation_type == "group" and "lunia" not in text.lower():
             return
 
@@ -62,17 +98,28 @@ class ChatDemo:
         )
 
         try:
-            message = Message(role="user", content=(TextPart(text),))
+            content = self._to_content(event.payload.segments)
+
+            if not any(
+                isinstance(part, ImagePart)
+                or (isinstance(part, TextPart) and part.text.strip())
+                for part in content
+            ):
+                logger.debug("未获取到有效内容，跳过本轮")
+                return
+
+            message = Message(role="user", content=content)
             result = await self._harness.chat(key, message)
-            content = to_text(result.response.message)
-            if not content:
+            response = to_text(result.response.message)
+
+            if not response.strip():
                 return
 
             action = SendMessage(
                 adapter_id=envelope.adapter_id,
                 conversation_type=event.conversation_type,
                 conversation_id=event.conversation_id,
-                content=content,
+                content=response,
             )
 
             await self._actions.execute(action)

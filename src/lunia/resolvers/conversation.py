@@ -1,7 +1,29 @@
 from dataclasses import replace
 
 from lunia.core.cache import ConversationCache
-from lunia.core.events.models import ChatEvent
+from lunia.core.events.models import ChatEvent, ConversationType, Platform
+from lunia.core.logging import get_logger
+from lunia.core.providers import ConversationProvider
+
+logger = get_logger(__name__)
+
+
+def make_conversation_key(
+    event: ChatEvent,
+) -> tuple[
+    Platform,
+    str,  # account_id
+    ConversationType,
+    str,  # conversation_id
+]:
+    """从聊天事件中提取会话昵称缓存键"""
+
+    return (
+        event.platform,
+        event.account_id,
+        event.conversation_type,
+        event.conversation_id,
+    )
 
 
 class ConversationResolver:
@@ -10,14 +32,44 @@ class ConversationResolver:
     def __init__(self, cache: ConversationCache) -> None:
         self._cache = cache
 
+    async def fetch_missing(
+        self,
+        event: ChatEvent,
+        provider: ConversationProvider,
+    ) -> None:
+        """先使用事件和缓存，再向 Provider 补查未知字段。"""
+        if event.conversation_type == "private":
+            return
+
+        conversation_id = event.conversation_id
+        if conversation_id is None:
+            return
+
+        key = make_conversation_key(event)
+        if key is None:
+            return
+
+        self._cache.update(key, name=event.conversation_name or None)
+
+        name = self._cache.get(key)
+        if name is not None:
+            return
+
+        try:
+            result = await provider.get_conversation_name(
+                conversation_type=event.conversation_type,
+                conversation_id=conversation_id,
+            )
+        except Exception:
+            logger.exception("查询会话名称失败: conversation_id=%s", conversation_id)
+            return
+
+        if result is not None and self._cache.get(key) is None:
+            self._cache.update(key, name=result)
+
     def resolve(self, event: ChatEvent) -> ChatEvent:
         """记录已知会话名称，或返回补全会话名称后的事件。"""
-        key = (
-            event.platform,
-            event.account_id,
-            event.conversation_type,
-            event.conversation_id,
-        )
+        key = make_conversation_key(event)
         if event.conversation_name is not None:
             self._cache.update(key, event.conversation_name)
             return event

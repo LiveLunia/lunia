@@ -22,8 +22,13 @@ async def log_chat_event(
     event = envelope.event
     if envelope.adapter_id is not None:
         providers = providers_by_adapter.get(envelope.adapter_id)
-        if providers is not None and providers.user is not None:
-            await user_resolver.fetch_missing(event, providers.user)
+
+        if providers is not None:
+            if providers.user is not None:
+                await user_resolver.fetch_missing(event, providers.user)
+
+            if providers.conversation is not None:
+                await conversation_resolver.fetch_missing(event, providers.conversation)
 
     resolved = user_resolver.resolve(event)
     resolved = conversation_resolver.resolve(resolved)

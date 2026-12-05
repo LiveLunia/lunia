@@ -1,15 +1,27 @@
 import asyncio
+import time
 from typing import Any
 
 from lunia.core.events.bus import EventBus
-from lunia.core.events.models import EventEnvelope, MessageEvent, UnknownSegment
+from lunia.core.events.models import (
+    ConversationType,
+    EventEnvelope,
+    MessageEvent,
+    MessagePayload,
+    TextSegment,
+    UnknownSegment,
+)
 from lunia.core.logging import get_logger
 from lunia.core.providers import AdapterProviders
 
 from .api import NapCatAPI
 from .client import NapCatClient
 from .parser import parse_chat
-from .provider import NapCatMessageProvider, NapCatUserProvider
+from .provider import (
+    NapCatConversationProvider,
+    NapCatMessageProvider,
+    NapCatUserProvider,
+)
 
 logger = get_logger(__name__)
 
@@ -25,6 +37,7 @@ class NapCatAdapter:
         token: str,
     ) -> None:
         self.adapter_id = adapter_id
+        self._account_id: str | None = None
         self._bus = bus
         self._client = NapCatClient(
             url,
@@ -33,8 +46,12 @@ class NapCatAdapter:
         )
         self._api = NapCatAPI(self._client)
         self.providers = AdapterProviders(
-            message=NapCatMessageProvider(self._api),
+            message=NapCatMessageProvider(
+                self._api,
+                on_message_sent=self._on_message_sent,
+            ),
             user=NapCatUserProvider(self._api),
+            conversation=NapCatConversationProvider(self._api),
         )
         self._accepting_events = True
         self._task: asyncio.Task[None] | None = None
@@ -45,6 +62,9 @@ class NapCatAdapter:
             return
 
         try:
+            self_id = data.get("self_id")
+            if type(self_id) is int or isinstance(self_id, str):
+                self._account_id = str(self_id)
             event = parse_chat(data)
         except Exception:
             # 隔离单条外部上报的解析失败，发布异常由调用方处理。
@@ -62,7 +82,8 @@ class NapCatAdapter:
             for segment in event.payload.segments:
                 if isinstance(segment, UnknownSegment):
                     logger.debug("未知消息类型: %s", segment.original_type)
-        logger.debug("Lunia 解析结果: %r", event)
+        # logger.debug("NapCat 事件解析: %r", data)
+        # logger.debug("Lunia 解析结果: %r", event)
 
         envelope = EventEnvelope(
             adapter_id=self.adapter_id,
@@ -72,6 +93,51 @@ class NapCatAdapter:
         accepted = self._bus.publish(envelope)
         if not accepted:
             logger.debug(
+                "NapCat 事件未被 EventBus 接收: %s",
+                event.kind,
+            )
+
+    def _on_message_sent(
+        self,
+        conversation_type: ConversationType,
+        conversation_id: str,
+        content: str,
+        message_id: str,
+    ) -> None:
+        """自身消息发送上报"""
+        if not self._accepting_events:
+            return
+
+        if not self._account_id:
+            logger.warning("自身发送事件创建失败：账号 ID 尚未获取")
+            return
+
+        text = TextSegment(text=content)
+        payload = MessagePayload(
+            message_id=message_id,
+            segments=(text,),
+        )
+        event = MessageEvent(
+            platform="qq",
+            account_id=self._account_id,
+            actor_id=self._account_id,
+            actor_name=None,
+            actor_alias=None,
+            conversation_type=conversation_type,
+            conversation_id=conversation_id,
+            conversation_name=None,
+            timestamp=int(time.time()),
+            payload=payload,
+        )
+
+        envelope = EventEnvelope(
+            adapter_id=self.adapter_id,
+            event=event,
+        )
+
+        accepted = self._bus.publish(envelope)
+        if not accepted:
+            logger.warning(
                 "NapCat 事件未被 EventBus 接收: %s",
                 event.kind,
             )

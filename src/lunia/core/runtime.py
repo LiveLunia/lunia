@@ -38,7 +38,7 @@ class Runtime:
         self.adapter = NapCatAdapter(
             adapter_id="main",
             bus=self.bus,
-            url="ws://127.0.0.1:3799",
+            url="ws://127.0.0.1:13799",
             token=napcat_token,
         )
 
@@ -106,6 +106,7 @@ class Runtime:
             harness=self.harness,
             actions=self.action_router,
             test_qq=test_qq,
+            resources=self.resources,
         )
         self.message_consumer = AsyncConsumer(self.chat_demo.handle)
 
