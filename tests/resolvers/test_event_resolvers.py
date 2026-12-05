@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -307,3 +308,66 @@ def test_conversation_resolver_uses_fetched_name_for_blank_event_name(
     provider.get_conversation_name.assert_awaited_once()
     assert resolver.resolve(event).conversation_name == "远程群名"
     assert resolver.resolve(_group_message()).conversation_name == "远程群名"
+
+
+@pytest.fixture
+def cache_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr("lunia.core.cache.time", SimpleNamespace(monotonic=clock))
+    return clock
+
+
+def test_user_resolver_queries_provider_again_after_expiry(cache_clock: Mock) -> None:
+    resolver = UserNameResolver(UserNameCache(ttl=10.0))
+    event = _group_message()
+    provider = AsyncMock(spec=UserProvider)
+    provider.get_user_name.side_effect = [("旧昵称", None), ("新昵称", "新名片")]
+
+    async def scenario() -> None:
+        await resolver.fetch_missing(event, provider)
+        cache_clock.return_value = 9.0
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event) == replace(event, actor_name="旧昵称")
+        provider.get_user_name.assert_awaited_once()
+
+        cache_clock.return_value = 10.0
+        assert resolver.resolve(event) is event
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event) == replace(
+            event, actor_name="新昵称", actor_alias="新名片"
+        )
+
+    asyncio.run(scenario())
+
+    assert (
+        provider.get_user_name.await_args_list
+        == [call(conversation_type="group", conversation_id="10", user_id="2")] * 2
+    )
+
+
+def test_conversation_resolver_queries_provider_again_after_expiry(
+    cache_clock: Mock,
+) -> None:
+    resolver = ConversationResolver(ConversationCache(ttl=10.0))
+    event = _group_message()
+    provider = AsyncMock(spec=ConversationProvider)
+    provider.get_conversation_name.side_effect = ["旧群名", "新群名"]
+
+    async def scenario() -> None:
+        await resolver.fetch_missing(event, provider)
+        cache_clock.return_value = 9.0
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event).conversation_name == "旧群名"
+        provider.get_conversation_name.assert_awaited_once()
+
+        cache_clock.return_value = 10.0
+        assert resolver.resolve(event) is event
+        await resolver.fetch_missing(event, provider)
+        assert resolver.resolve(event).conversation_name == "新群名"
+
+    asyncio.run(scenario())
+
+    assert (
+        provider.get_conversation_name.await_args_list
+        == [call(conversation_type="group", conversation_id="10")] * 2
+    )
