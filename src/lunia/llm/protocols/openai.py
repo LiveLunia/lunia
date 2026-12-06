@@ -22,7 +22,6 @@ from openai.types.chat import (
 )
 from openai.types.shared import ReasoningEffort
 
-from lunia.core.logging import get_opt_in_debug_logger
 from lunia.llm.models import (
     ContentPart,
     FilePart,
@@ -40,31 +39,27 @@ from lunia.llm.models import (
     parts_to_text,
     to_text,
 )
-from lunia.resources.models import FileSource, URLSource
+from lunia.logging import get_opt_in_debug_logger, opt_in_debug_enabled
+from lunia.resources.models import URLSource
 from lunia.resources.store import ResourceStore
 
 logger = get_opt_in_debug_logger(__name__)
 
 
 def _image_url_for_log(url: str) -> str:
-    """截断调试日志中超长的 Base64 Data URL，避免完整图片载荷刷屏。"""
+    """只保留图片地址类型与编码长度。"""
     if url[:5].lower() != "data:":
-        return url
+        return "[图片 URL 已隐藏]"
     separator = url.find(",")
-    if separator == -1 or not url[:separator].lower().endswith(";base64"):
-        return url
-
-    encoded_start = separator + 1
-    encoded_length = len(url) - encoded_start
-    if encoded_length <= 64:
-        return url
-    return f"{url[: encoded_start + 64]}… [已截断，原始 Base64 长度={encoded_length}]"
+    if separator != -1 and url[:separator].lower().endswith(";base64"):
+        return f"[图片 Base64 已隐藏，长度={len(url) - separator - 1}]"
+    return "[图片 Data URL 已隐藏]"
 
 
 def _messages_for_log(
     payload: list[ChatCompletionMessageParam],
 ) -> list[ChatCompletionMessageParam]:
-    """生成仅用于调试日志的消息副本，对其中的图片 Data URL 做截断脱敏。"""
+    """复制含图消息，将图片地址替换为日志摘要。"""
     preview: list[ChatCompletionMessageParam] = []
     for message in payload:
         if message["role"] == "user" and not isinstance(message["content"], str):
@@ -90,8 +85,8 @@ def _log_request(
     *,
     stream: bool = False,
 ) -> None:
-    """在开启 LUNIA_DEBUG=1 时记录脱敏后的完整请求体，不记录 API Key 与鉴权头。"""
-    if not logger.isEnabledFor(logging.DEBUG):
+    """记录按需调试的请求预览。"""
+    if not opt_in_debug_enabled() or not logger.isEnabledFor(logging.DEBUG):
         return
 
     preview: dict[str, object] = {"messages": _messages_for_log(payload)}
@@ -119,18 +114,11 @@ async def to_image_url(
     """
     resource_id = part.resource_id
     resource = resources.get(resource_id)
-    if logger.isEnabledFor(logging.DEBUG):
-        location = None
-        match resource.source:
-            case URLSource(url=url):
-                location = _image_url_for_log(url)
-            case FileSource(path=path):
-                location = str(path)
+    if opt_in_debug_enabled() and logger.isEnabledFor(logging.DEBUG):
         logger.debug(
-            "LLM 图片 resource_id=%s source=%s location=%r mime_type=%r",
+            "LLM 图片 resource_id=%s source=%s mime_type=%r",
             resource_id,
             type(resource.source).__name__,
-            location,
             resource.mime_type,
         )
     match resource.source:
@@ -420,7 +408,7 @@ class OpenAICompatibleClient:
             raise ValueError("LLM 未返回任何候选结果")
 
         choice = response.choices[0]
-        if logger.isEnabledFor(logging.DEBUG):
+        if opt_in_debug_enabled() and logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "LLM 响应 response_model=%s finish_reason=%s\n%s",
                 response.model,

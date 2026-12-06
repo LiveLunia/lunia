@@ -31,17 +31,20 @@ from lunia.resources.store import ResourceStore
 LOGGER = "lunia.llm.protocols.openai"
 
 
+@pytest.mark.parametrize("debug", [False, True])
 def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
+    debug: bool,
 ) -> None:
+    monkeypatch.setenv("LUNIA_DEBUG", "1" if debug else "0")
     caplog.set_level("DEBUG", logger=LOGGER)
     path = tmp_path / "local image.png"
     path.write_bytes(b"local image")
     data = bytes(range(96))
     encoded = base64.b64encode(data).decode("ascii")
-    url = "https://images.invalid/remote.webp?size=410"
+    url = "https://images.invalid/remote.webp?signature=private-token"
     key = "offline-secret"
     requests: list[httpx2.Request] = []
 
@@ -134,21 +137,33 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     ]
 
     logs = [record.getMessage() for record in caplog.records if record.name == LOGGER]
-    for resource_id, source, location, mime_type in (
-        (remote_id, "URLSource", url, "image/webp"),
-        (local_id, "FileSource", str(path), "image/png"),
-        (memory_id, "BytesSource", None, "image/jpeg"),
+    if not debug:
+        (summary,) = logs
+        assert summary.startswith(
+            "LLM 请求 model=vision-model response_model=vision-model"
+        )
+        assert "图片回复" not in summary
+        return
+
+    for resource_id, source, mime_type in (
+        (remote_id, "URLSource", "image/webp"),
+        (local_id, "FileSource", "image/png"),
+        (memory_id, "BytesSource", "image/jpeg"),
     ):
         assert (
             f"LLM 图片 resource_id={resource_id} source={source} "
-            f"location={location!r} mime_type={mime_type!r}"
+            f"mime_type={mime_type!r}"
         ) in logs
 
     (request_log,) = [
         entry for entry in logs if entry.startswith("LLM 请求 model=") and "\n" in entry
     ]
-    debug_url = f"data:image/jpeg;base64,{encoded[:64]}… [已截断，原始 Base64 长度={len(encoded)}]"
-    expected_parts[4] = {"type": "image_url", "image_url": {"url": debug_url}}
+    for index, preview in (
+        (1, "[图片 URL 已隐藏]"),
+        (3, "[图片 Base64 已隐藏，长度=16]"),
+        (4, f"[图片 Base64 已隐藏，长度={len(encoded)}]"),
+    ):
+        expected_parts[index] = {"type": "image_url", "image_url": {"url": preview}}
     assert json.loads(request_log.split("\n", 1)[1]) == {
         "messages": [{"role": "user", "content": expected_parts}],
     }
@@ -156,7 +171,8 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     header, body = response_log.split("\n", 1)
     assert header == "LLM 响应 response_model=vision-model finish_reason=stop"
     assert json.loads(body) == {"role": "assistant", "content": " 图片回复\n"}
-    assert all(encoded[:65] not in entry for entry in logs)
+    for private_value in (encoded[:64], "bG9jYWwgaW1hZ2U=", "private-token", str(path)):
+        assert all(private_value not in entry for entry in logs)
     assert all(
         key not in entry and "authorization" not in entry.lower() for entry in logs
     )

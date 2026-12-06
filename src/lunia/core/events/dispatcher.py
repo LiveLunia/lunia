@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from lunia.core.logging import get_logger
+from lunia.logging import get_logger
 
 from .models import EventEnvelope, EventKind
 

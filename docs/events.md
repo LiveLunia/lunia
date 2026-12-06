@@ -18,7 +18,7 @@ class EventEnvelope:
 | `event` | `LuniaEvent` | 内部事件对象（当前为 `ChatEvent`） |
 | `adapter_id` | `str \| None` | 来源 Adapter 实例标识（如 `NapCatAdapter` 的 `"main"`），缺省为 `None` |
 
-需要补全资料或执行回复时（例如 `Actor`、`log_chat_event`、`reply_to_poke`），消费者使用 `envelope.adapter_id` 查找来源实例的 `AdapterProviders`、构造 `SessionKey` 以及路由出站行动，避免多实例会话串线。
+需要补全资料或执行回复时（例如 `Actor`），消费者使用 `envelope.adapter_id` 查找来源实例的 `AdapterProviders`、构造 `SessionKey` 以及路由出站行动，避免多实例会话串线。
 
 ## 公共字段（`ChatEventBase`）
 
@@ -100,9 +100,9 @@ class EventEnvelope:
 
 ### 原始事件、感知补全与纯字符串呈现
 
-- **共享补全函数（[`resolvers/event.py`](../src/lunia/resolvers/event.py)）**：`Actor.handle()` 与 `log_chat_event()` 共用 `resolve_event()`。它会按 `envelope.adapter_id` 查找来源实例的 `UserProvider` 与 `ConversationProvider`，通过 `UserNameResolver` 和 `ConversationResolver` 优先复用事件字段与进程内 TTL/LRU 缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024），仅在缺失时发起远端补查；查询失败保留已有名称，用户空群名片/备注写入 `""` 负缓存哨兵避免重复穿透查询。最后通过 `dataclasses.replace()` 返回补全后的新 `EventEnvelope` 副本，**保持原始事件不可变并与补全后的感知事件分离**。
-- **角色主体消费（`Actor.handle`）**：订阅全量 `chat.message`、`chat.poke`、`chat.recall`。补全后调用纯字符串 [`formatters/actor.py`](../src/lunia/formatters/actor.py) 的 `format_actor_event()` 生成角色视角文本并记入 `DEBUG` 日志；识别并跳过自身行为（`actor_id == account_id`），仅对通过过滤的 `MessageEvent` 经 `ConvService`（注入 `PromptInjection(system)`）与 `ActionRouter` 发起回复。未触发模型调用的事件目前暂未进入独立角色 `History`。
-- **观测日志与回戳演示（`log_chat_event`、`reply_to_poke`）**：`log_chat_event` 复用 `resolve_event()` 并以 [`formatters/ui.py`](../src/lunia/formatters/ui.py) 的 `format_chat_event()` 输出带 `<-` 方向标记的日志；`reply_to_poke` 订阅 `chat.poke` 并按 `envelope.adapter_id` 回发 `Poke`。
+- **共享补全函数（[`resolvers/event.py`](../src/lunia/resolvers/event.py)）**：`Actor.handle()` 调用 `resolve_event()`。它会按 `envelope.adapter_id` 查找来源实例的 `UserProvider` 与 `ConversationProvider`，通过 `UserNameResolver` 和 `ConversationResolver` 优先复用事件字段与进程内 TTL/LRU 缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024），仅在缺失时发起远端补查；查询失败保留已有名称，用户空群名片/备注写入 `""` 负缓存哨兵避免重复穿透查询。最后通过 `dataclasses.replace()` 返回补全后的新 `EventEnvelope` 副本，**保持原始事件不可变并与补全后的感知事件分离**。
+- **角色主体消费（`Actor.handle`）**：订阅全量 `chat.message`、`chat.poke`、`chat.recall`。补全后调用纯字符串 [`formatters/actor.py`](../src/lunia/formatters/actor.py) 的 `format_actor_event()` 生成角色视角文本并输出到感知终端；识别并跳过自身行为（`actor_id == account_id`），仅对通过过滤的 `MessageEvent` 经 `ConvService`（注入 `PromptInjection(system)`）与 `ActionRouter` 发起回复。未触发模型调用的事件目前暂未进入独立角色 `History`。
+- **感知展示与回戳**：Actor 用 `lunia.perception` 展示角色感知正文。通过响应过滤且目标为本账号的戳一戳，由 Actor 按 `envelope.adapter_id` 回发 `Poke`。
 
 ### 纯字符串格式化约定
 
@@ -118,4 +118,4 @@ class EventEnvelope:
 - **满队拒收**：总线队列默认容量 `1024`。`publish()` 非阻塞入队，成功返回 `True`；队列满时不抛 `asyncio.QueueFull`，而是递增 `dropped_events`、在第 1 次及每 10 次拒收时记录警告并返回 `False`。
 - **总线状态异常**：总线未运行（`not _accepting`）或后台投递任务已取消、报错、意外结束时，`publish()` 会抛出 `RuntimeError` 并交给发布者处理。
 - **异常隔离**：单个 `EventReceiver` 抛异常（例如某个 `AsyncConsumer` 邮箱满抛出 `asyncio.QueueFull`）时，`EventDispatcher` 记录异常并继续投递其余订阅者；异步处理器内部抛出的异常由 `AsyncConsumer.run()` 捕获记录，失败事件不重投。
-- **排空与关闭**：退出时 `Runtime` 经 `AsyncExitStack` 按依赖逆序清理：先调用 `adapter.stop_accepting_events()` 停收新上报（连接继续接收在途 API 回包）→ `EventBus.stop(timeout=5.0)` 排空总线 → 排空 `actor_consumer` 后调用 `actor.stop()` → 排空 `chat_consumer` 与 `poke_consumer` → 依次关闭 `NapCatAdapter`、`LLMManager` 与 `ResourceStore`；单步清理失败后仍会执行后续步骤。
+- **排空与关闭**：退出时 `Runtime` 经 `AsyncExitStack` 按依赖逆序清理：先调用 `adapter.stop_accepting_events()` 停收新上报（连接继续接收在途 API 回包）→ `EventBus.stop(timeout=5.0)` 排空总线 → 排空 `actor_consumer` 后调用 `actor.stop()` → 依次关闭 `NapCatAdapter`、`LLMManager` 与 `ResourceStore`；单步清理失败后仍会执行后续步骤。

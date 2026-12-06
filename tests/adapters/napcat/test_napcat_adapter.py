@@ -35,7 +35,6 @@ def test_adapter_can_send_when_own_event_cannot_be_delivered(
     call_api.assert_awaited_once()
     if mode == "bus-refused":
         bus.publish.assert_called_once()
-        assert "NapCat 事件未被 EventBus 接收: chat.message" in caplog.messages
     else:
         bus.publish.assert_not_called()
         if mode == "unknown-account":

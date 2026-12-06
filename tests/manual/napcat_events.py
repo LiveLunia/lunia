@@ -6,7 +6,7 @@ import os
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.core.events.bus import EventBus
 from lunia.core.events.dispatcher import EventDispatcher
-from lunia.core.logging import setup_logging
+from lunia.logging import setup_logging
 
 
 async def main() -> None:

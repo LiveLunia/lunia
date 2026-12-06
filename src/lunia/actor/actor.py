@@ -1,20 +1,22 @@
 from collections.abc import Mapping
+from traceback import format_tb
 
 from lunia.core.actions.errors import ActionRejectedError
-from lunia.core.actions.models import SendMessage
+from lunia.core.actions.models import Poke, SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import (
     EventEnvelope,
     MessageEvent,
+    PokeEvent,
     TextSegment,
 )
-from lunia.core.logging import get_logger
 from lunia.core.providers import AdapterProviders
 from lunia.formatters.actor import format_actor_event
 from lunia.harness.conversation import ConvService
 from lunia.harness.models import PromptInjection
 from lunia.harness.session import SessionKey
 from lunia.llm.models import Message, TextPart, to_text
+from lunia.logging import PERCEPTION_LOGGER_NAME, get_logger, opt_in_debug_enabled
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.event import resolve_event
 from lunia.resolvers.username import UserNameResolver
@@ -22,6 +24,7 @@ from lunia.resolvers.username import UserNameResolver
 from .state import ActorIdentity, ActorState, Focus
 
 logger = get_logger(__name__)
+perception_logger = get_logger(PERCEPTION_LOGGER_NAME)
 
 
 class Actor:
@@ -107,6 +110,7 @@ class Actor:
         response = to_text(result.response.message)
 
         if not response.strip():
+            logger.debug("模型返回空白回复，跳过发送")
             return
 
         await self._actions.execute(
@@ -117,6 +121,35 @@ class Actor:
                 content=response,
             )
         )
+
+    async def _reply_to_poke(self, envelope: EventEnvelope) -> None:
+        """处理戳一戳事件并执行回戳"""
+
+        event = envelope.event
+
+        if not isinstance(event, PokeEvent):
+            return
+
+        if envelope.adapter_id is None:
+            return
+
+        if event.payload.target_id != event.account_id:
+            return
+
+        user_id = event.actor_id
+
+        if user_id is None or user_id == event.account_id:
+            return
+
+        if event.conversation_type in ("group", "private"):
+            await self._actions.execute(
+                Poke(
+                    adapter_id=envelope.adapter_id,
+                    conversation_type=event.conversation_type,
+                    conversation_id=event.conversation_id,
+                    user_id=user_id,
+                )
+            )
 
     def _should_respond(self, envelope: EventEnvelope) -> bool:
         """判断事件是否应触发回复。
@@ -172,7 +205,7 @@ class Actor:
     async def handle(self, envelope: EventEnvelope) -> None:
         """处理单条原始事件：完成感知补全、角色视角格式化与行为分发。
 
-        未触发回复的事件仅记入调试日志；内部捕获执行异常，避免中断消费循环。
+        感知正文用于展示；内部捕获执行异常，避免中断消费循环。
         """
         resolved = await resolve_event(
             envelope,
@@ -183,9 +216,15 @@ class Actor:
 
         perception = format_actor_event(resolved.event)
 
-        logger.debug("Actor perception:\n%s", perception)
+        perception_logger.info("%s", perception)
 
-        if not self._should_respond(resolved):
+        should_respond = self._should_respond(resolved)
+        logger.debug(
+            "Actor 响应判断 event_type=%s should_respond=%s",
+            resolved.event.kind,
+            should_respond,
+        )
+        if not should_respond:
             return
 
         try:
@@ -193,11 +232,26 @@ class Actor:
                 case MessageEvent():
                     await self._chat(resolved, perception)
 
+                case PokeEvent():
+                    await self._reply_to_poke(resolved)
+
                 case _:
                     pass
 
-        except ActionRejectedError as exc:
-            logger.error("Actor 行动被拒绝: %s", exc)
+        except ActionRejectedError:
+            logger.error(
+                "Actor 行动被拒绝 event_type=%s",
+                resolved.event.kind,
+                exc_info=opt_in_debug_enabled(),
+            )
 
-        except Exception:
-            logger.exception("Actor 行为执行失败")
+        except Exception as exc:
+            # 上游异常正文可能携带完整的 API 响应。
+            debug = opt_in_debug_enabled()
+            logger.error(
+                "Actor 行为执行失败 event_type=%s error_type=%s%s",
+                resolved.event.kind,
+                type(exc).__name__,
+                "" if debug else "\n" + "".join(format_tb(exc.__traceback__)).rstrip(),
+                exc_info=debug,
+            )

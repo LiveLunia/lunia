@@ -6,7 +6,7 @@ from typing import Any
 
 from lunia.adapters.napcat.api import NapCatAPI
 from lunia.adapters.napcat.client import NapCatClient
-from lunia.core.logging import setup_logging
+from lunia.logging import setup_logging
 
 # 默认允许直接执行的只读接口；其余接口需要确认
 READ_ONLY = {

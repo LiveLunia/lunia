@@ -65,7 +65,7 @@ def test_bus_fifo() -> None:
     asyncio.run(scenario())
 
 
-def test_bus_rejects_when_full() -> None:
+def test_bus_rejects_when_full(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario() -> None:
         dispatcher = EventDispatcher()
         bus = EventBus(dispatcher, maxsize=1)
@@ -83,6 +83,9 @@ def test_bus_rejects_when_full() -> None:
         assert received == [first]
 
     asyncio.run(scenario())
+    assert caplog.messages == [
+        "EventBus 队列已满, 拒收事件: event_type=chat.message, dropped_events=1"
+    ]
 
 
 def test_bus_detects_worker_failure() -> None:

@@ -11,8 +11,8 @@ from lunia.core.events.models import (
     TextSegment,
     UnknownSegment,
 )
-from lunia.core.logging import get_logger
 from lunia.core.providers import AdapterProviders
+from lunia.logging import get_logger
 
 from .api import NapCatAPI
 from .client import NapCatClient
@@ -68,11 +68,7 @@ class NapCatAdapter:
             event = parse_chat(data)
         except Exception:
             # 隔离单条外部上报的解析失败，发布异常由调用方处理。
-            logger.exception(
-                "NapCat 上报解析失败，已跳过: post_type=%s, notice_type=%s",
-                data.get("post_type"),
-                data.get("notice_type"),
-            )
+            logger.warning("NapCat 上报解析失败，已跳过", exc_info=True)
             return
 
         if event is None:
@@ -82,20 +78,12 @@ class NapCatAdapter:
             for segment in event.payload.segments:
                 if isinstance(segment, UnknownSegment):
                     logger.debug("未知消息类型: %s", segment.original_type)
-        # logger.debug("NapCat 事件解析: %r", data)
-        # logger.debug("Lunia 解析结果: %r", event)
-
         envelope = EventEnvelope(
             adapter_id=self.adapter_id,
             event=event,
         )
 
-        accepted = self._bus.publish(envelope)
-        if not accepted:
-            logger.debug(
-                "NapCat 事件未被 EventBus 接收: %s",
-                event.kind,
-            )
+        _ = self._bus.publish(envelope)
 
     def _on_message_sent(
         self,
@@ -138,12 +126,7 @@ class NapCatAdapter:
             event=event,
         )
 
-        accepted = self._bus.publish(envelope)
-        if not accepted:
-            logger.warning(
-                "NapCat 事件未被 EventBus 接收: %s",
-                event.kind,
-            )
+        _ = self._bus.publish(envelope)
 
     async def start(self) -> None:
         if self._task is not None:

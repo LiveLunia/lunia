@@ -17,11 +17,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openai import APIStatusError, OpenAIError
 
-from lunia.core.logging import setup_logging
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
 from lunia.harness.models import PromptInjection
 from lunia.llm import LLMManager, ModelConfig, ProviderConfig, StreamEnd, StreamEvent
 from lunia.llm.models import Message, TextDelta, TextPart, ToolDefinition
+from lunia.logging import setup_logging
 from lunia.resources.store import ResourceStore
 from lunia.tools.executor import ToolExecutor
 from lunia.tools.models import Tool

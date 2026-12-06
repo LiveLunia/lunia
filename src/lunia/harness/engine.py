@@ -1,10 +1,10 @@
 from contextlib import aclosing
 from dataclasses import replace
 
-from lunia.core.logging import get_opt_in_debug_logger
 from lunia.llm import LLMManager
 from lunia.llm.aggregator import StreamAggregator
 from lunia.llm.models import LLMRequest, LLMResponse, Message, Usage
+from lunia.logging import get_opt_in_debug_logger, opt_in_debug_enabled
 from lunia.tools.executor import ToolExecutor
 
 from .models import HarnessResult, StreamHandler
@@ -68,7 +68,8 @@ class HarnessEngine:
                     await on_event(event)
 
         response = aggregator.build()
-        logger.debug("LLM 流式响应 %r", response)
+        if opt_in_debug_enabled():
+            logger.debug("LLM 流式响应 %r", response)
         return response
 
     async def run(

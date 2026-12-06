@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from lunia.core.logging import get_logger
+from lunia.logging import get_logger
 
 from .models import EventEnvelope
 

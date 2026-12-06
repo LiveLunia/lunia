@@ -28,20 +28,20 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 ## 已经能做什么
 
 - **最小 YAML 运行配置与默认生成参数透传**：`config.py` 启动加载并校验 `config.yaml`（多 Provider、多模型别名、`harness.max_turns` 与 `actor` 配置，密钥仅通过环境变量名间接加载且不进入 `repr`）；`ModelConfig` 支持 `temperature`、`max_tokens`、`reasoning_effort` 默认参数，`LLMRequest` 显式参数优先，协议层以 `omit` 通用透传。
-- **最小 `Actor` 接管运行时聊天**：`actor/` 实现 `Actor`、`ActorIdentity`、`ActorState`（`Presence` / `Activity` / `Focus`），正式替换 `Runtime` 中的 `ChatDemo`。订阅全量聊天事件、识别自身行为、持有 `system_prompt` 并通过 `PromptInjection(system)` 委托 `ConvService` 生成回复、经 `ActionRouter` 发回来源实例；`Focus` 在多轮回复间保持与切换，不与单次 LLM 请求生命周期绑定。
-- **共享感知补全与纯字符串双呈现层**：`resolvers/event.py` 提供共享 `resolve_event()`（由 `Actor` 与 `log_chat_event` 共用），结合 `UserProvider` / `ConversationProvider` 与带 TTL/LRU 淘汰的内存缓存返回补全后的事件副本，保持原始事件不可变；`formatters/actor.py` 与 `formatters/ui.py` 严格保持纯字符串无 I/O，统一输出平台名称与角色视角（`你` / `自己`）。
+- **最小 `Actor`**：`actor/` 实现 `Actor`、`ActorIdentity`、`ActorState`（`Presence` / `Activity` / `Focus`）。Actor 接收聊天事件，识别自身行为，持有 `system_prompt` 并通过 `PromptInjection(system)` 委托 `ConvService` 生成回复，再经 `ActionRouter` 发回来源实例。`Focus` 在多轮回复间保持与切换。
+- **共享感知补全与纯字符串双呈现层**：`resolvers/event.py` 提供共享的 `resolve_event()`，供 `Actor` 补全事件，结合 `UserProvider` / `ConversationProvider` 与带 TTL/LRU 淘汰的内存缓存返回补全后的事件副本，保持原始事件不可变；`formatters/actor.py` 与 `formatters/ui.py` 严格保持纯字符串无 I/O，统一输出平台名称与角色视角（`你` / `自己`）。
 - **QQ / NapCat 接入与统一事件流**：`NapCatAdapter` 负责 WebSocket 连接（Bearer 鉴权、断线重连、`echo` 请求匹配），解析 `message`、`message_sent`、戳一戳和撤回事件，在发送成功后通过 `_on_message_sent` 回流自身消息事件，并通过 `NapCatAPI` 按 6 个分类封装了 108 个协议接口。事件以不可变 `EventEnvelope` 经 `EventBus`、`EventDispatcher` 和 `AsyncConsumer` 投递。
 - **出站行动路由**：`ActionRouter` 根据 `adapter_id` 定位来源实例的 `AdapterProviders`，由 `ActionExecutor` 执行发消息（`SendMessage`）和戳一戳（`Poke`）。
 - **Harness、会话与 `Turn` 管理**：`ConvService`、`HarnessEngine`、`SessionStore` 按 `SessionKey` 隔离进程内会话历史与 `asyncio.Lock`（同会话串行、跨会话并发）；动态组装 `PromptInjection(position="system")`（不存入历史），以完整 `Turn` 为单位原子提交并按 `max_turns` 整轮裁剪，异常或取消时不污染已有历史。
 - **Native Tool Calling、多模态图片与 Streaming 流式输出**：`ToolRegistry`（Draft 2020-12 校验与深拷贝隔离）、`ToolExecutor`（授权白名单、有限数值 JSON 解析、超时保护与脱敏回填）、`HarnessEngine`（`complete` / `stream` 双路径共享最多 `max_steps=8` 步工具循环与 `Usage` 累计）、`StreamAggregator`、`OpenAICompatibleClient`（支持 `user` 图片输入与 SSE 关流释放）以及 `ResourceStore`（`res_*` 轻量登记、按需读取与配额保护）均已通过离线测试与真实 API 联调。
-- **运行时、调试日志与联调工具**：`Runtime` 串联 `Actor`、聊天观测日志与被戳回戳演示，退出时经 `AsyncExitStack` 按 9 步依赖逆序排空并释放资源。内置彩色控制台日志、`logs/lunia.log` 文件日志（`LUNIA_FILE_LOG=0` 可关闭）、`LUNIA_DEBUG=1` 按需调试日志（自动截断长 Base64），以及 8 个手动联调脚本。
+- **运行时、调试日志与联调工具**：`Runtime` 由 Actor 处理聊天、感知展示和回戳，退出时经 `AsyncExitStack` 排空并释放资源。`LUNIA_CONSOLE=perception` 可将角色感知留在主终端，工程日志写入 `logs/lunia.log`。
 
 ## 尚未实现与规划中的部分
 
-- **独立角色 `History` 与事件持久化**：当前未触发模型调用的事件（被过滤消息、自身回流、戳一戳、撤回）只记录 `DEBUG` 日志，尚未进入独立角色历史；`ActorState`、`SessionStore`、`ResourceStore` 与名称缓存也均无持久化。
+- **独立角色 `History` 与事件持久化**：当前未触发模型调用的事件（被过滤消息、自身回流、戳一戳、撤回）在感知终端展示，独立角色历史尚待实现；`ActorState`、`SessionStore`、`ResourceStore` 与名称缓存也均无持久化。
 - **深度提示词注入与角色消息兼容**：`PromptInjection.position` 目前仅实现 `"system"`，整数深度注入语义与 Studio 兼容、`assistant` 等角色注入及跨 Provider 兼容性仍待研究与实现。
 - **多模态按需观察与引用展开**：`Actor` 聊天主链路当前只发送纯字符串感知文本（图片为 `[图片]`、引用为未展开占位）；多模态按需观察与结果复用/重理解、引用消息有限递归展开及 `FilePart` 协议均尚未实现。
-- **时间感知与完整角色注意力/行为调度**：基于互动间隔的时间感知、完整 `Focus` 聚焦/扩散/收回与多会话/跨平台调度、外部主动取消与实时打断入口、以及 `reply_to_poke` 并入 `Actor` 均尚未实现。
+- **时间感知与完整角色注意力/行为调度**：基于互动间隔的时间感知、完整 `Focus` 聚焦/扩散/收回与多会话/跨平台调度、外部主动取消与实时打断入口均尚未实现。
 - **研究候选与长期扩展**：`Concerns` 长短期生命周期、`Decision` 决策模块、长期人格化 `Memory`、`XMLite`、`Capability` 授权机制、资源 SSRF/路径白名单与生命周期回收，以及多平台接入和「谁是卧底」/ UNO 游戏互动。
 
 ## 架构概览
@@ -72,7 +72,7 @@ $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "请�
 uv run python -m lunia.core.runtime
 ```
 
-启动后会连接 QQ，输出聊天日志，并由 `Actor` 接管多轮聊天回复（同时保留被戳回戳演示）。按 `Ctrl+C` 停止。可通过 `$env:LUNIA_DEBUG = "1"` 查看 LLM 调试日志，或通过 `$env:LUNIA_FILE_LOG = "0"` 关闭文件日志。程序从进程环境读取变量，VS Code 集成终端可按工作区配置加载 `.env`。
+启动后会连接 QQ，由 `Actor` 展示感知正文并处理多轮聊天和回戳。按 `Ctrl+C` 停止。可通过 `$env:LUNIA_DEBUG = "1"` 查看 LLM 调试日志，或通过 `$env:LUNIA_FILE_LOG = "0"` 关闭文件日志。程序从进程环境读取变量，VS Code 集成终端可按工作区配置加载 `.env`。
 
 无需连接 QQ 即可运行终端多轮文本联调（`uv run python -m tests.manual.harness_chat`）、视觉模型读图联调（`uv run python -m tests.manual.vision_chat`）、工具循环联调（`uv run --with tzdata python -m tests.manual.tool_chat`）或流式多轮工具联调（`uv run --with tzdata python -m tests.manual.stream_chat`）。`uv run pytest` 默认只运行离线自动化测试。详细配置与测试清单见[开发指南](docs/development.md)。
 
@@ -133,13 +133,8 @@ uv run python -m lunia.core.runtime
 │       │   │   ├── consumer.py
 │       │   │   ├── dispatcher.py
 │       │   │   └── models.py
-│       │   ├── logging.py
 │       │   ├── providers.py
 │       │   └── runtime.py
-│       ├── demo/
-│       │   ├── __init__.py
-│       │   ├── chat.py
-│       │   └── chat_events.py
 │       ├── formatters/
 │       │   ├── __init__.py
 │       │   ├── actor.py
@@ -158,6 +153,7 @@ uv run python -m lunia.core.runtime
 │       │   ├── models.py
 │       │   └── protocols/
 │       │       └── openai.py
+│       ├── logging.py
 │       ├── resolvers/
 │       │   ├── __init__.py
 │       │   ├── conversation.py
@@ -179,7 +175,6 @@ uv run python -m lunia.core.runtime
 │   ├── core/
 │   │   ├── actions/
 │   │   └── events/
-│   ├── demo/
 │   ├── formatters/
 │   ├── harness/
 │   ├── integration/

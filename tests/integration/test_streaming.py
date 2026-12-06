@@ -117,9 +117,13 @@ async def offline_manager(
         yield manager, requests
 
 
+@pytest.mark.parametrize("debug_enabled", [False, True])
 def test_text_callback_precedes_stream_end_and_turn_commit(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    debug_enabled: bool,
 ) -> None:
+    monkeypatch.setenv("LUNIA_DEBUG", "1" if debug_enabled else "0")
     caplog.set_level(logging.DEBUG, logger="lunia")
 
     async def scenario() -> None:
@@ -174,9 +178,11 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
     asyncio.run(scenario())
 
     debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
-    assert sum(entry.startswith("LLM 请求") for entry in debug) == 1
-    assert sum(entry.startswith("LLM 流式响应") for entry in debug) == 1
-    assert any("Hello" in entry for entry in debug if entry.startswith("LLM 流式响应"))
+    assert sum(entry.startswith("LLM 请求") for entry in debug) == int(debug_enabled)
+    stream_responses = [entry for entry in debug if entry.startswith("LLM 流式响应")]
+    assert len(stream_responses) == int(debug_enabled)
+    if debug_enabled:
+        assert "Hello" in stream_responses[0]
     info = [
         r.getMessage()
         for r in caplog.records

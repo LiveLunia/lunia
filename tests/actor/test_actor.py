@@ -1,14 +1,14 @@
 import asyncio
 import logging
 from dataclasses import replace
-from unittest.mock import Mock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from lunia.actor.actor import Actor
 from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.core.actions.errors import ActionRejectedError
-from lunia.core.actions.models import SendMessage
+from lunia.core.actions.models import Poke, SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.models import (
@@ -16,6 +16,8 @@ from lunia.core.events.models import (
     ImageSegment,
     MessageEvent,
     MessagePayload,
+    PokeEvent,
+    PokePayload,
     TextSegment,
 )
 from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
@@ -201,29 +203,91 @@ def test_actor_filters_before_starting_a_turn(
     assert actor._state == ActorState(presence="online")
 
 
+@pytest.mark.parametrize("conversation", [PRIVATE, GROUP], ids=["private", "group"])
+@pytest.mark.parametrize(
+    ("actor_id", "target_id", "should_reply"),
+    [
+        pytest.param("2", "1", True, id="incoming"),
+        pytest.param("1", "1", False, id="own"),
+        pytest.param("2", "3", False, id="other-target"),
+    ],
+)
+def test_actor_only_replies_to_others_poking_its_account(
+    actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
+    conversation: MessageEvent,
+    actor_id: str,
+    target_id: str,
+    should_reply: bool,
+) -> None:
+    actor, harness, actions, _, _ = actor_stack
+    execute = AsyncMock()
+    actions.attach_mock(execute, "execute")
+    actor.start()
+    event = PokeEvent(
+        platform=conversation.platform,
+        account_id=conversation.account_id,
+        conversation_type=conversation.conversation_type,
+        conversation_id=conversation.conversation_id,
+        conversation_name=None,
+        actor_id=actor_id,
+        actor_name=None,
+        actor_alias=None,
+        timestamp=123,
+        payload=PokePayload(target_id, None, None, "戳了戳", ""),
+    )
+
+    asyncio.run(actor.handle(EventEnvelope(event, ADAPTER)))
+
+    assert harness.mock_calls == []
+    if should_reply:
+        execute.assert_awaited_once_with(
+            Poke(
+                ADAPTER,
+                conversation.conversation_type,
+                conversation.conversation_id,
+                actor_id,
+            )
+        )
+    else:
+        execute.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("failure", "expected_log", "attempted_actions"),
     [
-        ("model", "Actor 行为执行失败", 1),
-        ("rejected", "Actor 行动被拒绝: denied", 2),
-        ("action", "Actor 行为执行失败", 2),
+        (
+            "model",
+            "Actor 行为执行失败 event_type=chat.message error_type=RuntimeError",
+            1,
+        ),
+        ("rejected", "Actor 行动被拒绝 event_type=chat.message", 2),
+        (
+            "action",
+            "Actor 行为执行失败 event_type=chat.message error_type=RuntimeError",
+            2,
+        ),
     ],
 )
+@pytest.mark.parametrize("debug", [False, True])
 def test_actor_logs_failures_and_handles_the_next_message(
     actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     failure: str,
     expected_log: str,
     attempted_actions: int,
+    debug: bool,
 ) -> None:
+    monkeypatch.setenv("LUNIA_DEBUG", "1" if debug else "0")
     actor, harness, actions, _, _ = actor_stack
     actor.start()
+    private_detail = "上游响应中的私有正文"
     if failure == "model":
-        harness.chat.side_effect = [RuntimeError("model unavailable"), RESULT]
+        harness.chat.side_effect = [RuntimeError(private_detail), RESULT]
     elif failure == "rejected":
-        actions.execute.side_effect = [ActionRejectedError("denied"), None]
+        actions.execute.side_effect = [ActionRejectedError(private_detail), None]
     else:
-        actions.execute.side_effect = [RuntimeError("action unavailable"), None]
+        actions.execute.side_effect = [RuntimeError(private_detail), None]
 
     async def scenario() -> None:
         await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
@@ -239,8 +303,9 @@ def test_actor_logs_failures_and_handles_the_next_message(
         for record in caplog.records
         if record.name == "lunia.actor.actor" and record.levelno >= logging.ERROR
     ]
-    assert record.getMessage() == expected_log
-    assert (record.exc_info is not None) is (failure != "rejected")
+    assert record.getMessage().splitlines()[0] == expected_log
+    assert bool(record.exc_info) is debug
+    assert (private_detail in logging.Formatter().format(record)) is debug
     assert harness.chat.await_count == 2
     assert actions.execute.await_count == attempted_actions
     actions.execute.assert_awaited_with(

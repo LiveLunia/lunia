@@ -6,12 +6,12 @@ from contextlib import AsyncExitStack
 from mimetypes import guess_file_type
 from pathlib import Path
 
-from lunia.core.logging import setup_logging
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
 from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import ImagePart, Message, TextPart, to_text
+from lunia.logging import setup_logging
 from lunia.resources.models import FileSource, ResourceSource, URLSource
 from lunia.resources.store import ResourceStore
 from lunia.tools.executor import ToolExecutor

@@ -7,8 +7,8 @@ from time import perf_counter
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from lunia.core.logging import get_logger
 from lunia.llm.models import Message, TextPart, ToolCall
+from lunia.logging import get_logger
 
 from .registry import ToolRegistry
 

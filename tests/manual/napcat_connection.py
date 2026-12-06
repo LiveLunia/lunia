@@ -4,7 +4,7 @@ import asyncio
 import os
 
 from lunia.adapters.napcat.client import NapCatClient
-from lunia.core.logging import get_logger, setup_logging
+from lunia.logging import get_logger, setup_logging
 
 logger = get_logger("lunia.test")
 

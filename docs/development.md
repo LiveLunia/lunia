@@ -34,8 +34,9 @@ uv run python -m lunia.core.runtime
 | `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL` | `tests.manual.vision_chat` 从进程环境变量读取，用于配置视觉模型的 OpenAI 兼容端点、密钥与模型 ID |
 | `TOOL_BASE_URL` / `TOOL_API_KEY` / `TOOL_MODEL` | `tests.manual.tool_chat` 从进程环境变量读取，用于配置支持工具调用的 OpenAI 兼容端点、密钥与模型 ID |
 | `STREAM_BASE_URL` / `STREAM_API_KEY` / `STREAM_MODEL` | `tests.manual.stream_chat` 从进程环境变量读取，用于配置支持流式工具调用的 OpenAI 兼容端点、密钥与模型 ID |
-| `LUNIA_FILE_LOG` | 默认启用并写入 `logs/lunia.log`（`DEBUG` 级）；仅当显式设为 `0` 时关闭文件日志 |
-| `LUNIA_DEBUG` | 默认关闭。设为 `1` 时控制台输出 `DEBUG` 日志，并开启各模块通过 `get_opt_in_debug_logger()` 声明的详细调试日志（如完整 LLM 请求、非流式响应、流式聚合响应与图片元信息；启用文件日志时也会写入 `logs/lunia.log`） |
+| `LUNIA_CONSOLE` | 默认 `mixed`。设为 `perception` 并启用文件日志时，终端只显示角色感知正文 |
+| `LUNIA_FILE_LOG` | 默认启用工程日志文件 `logs/lunia.log`，仅 `0` 关闭 |
+| `LUNIA_DEBUG` | 默认关闭，仅 `1` 开启按需调试，并将工程终端输出等级降至 `DEBUG` |
 | `tests.manual.napcat_cli` 的 `NAPCAT_URL` | 支持通过环境变量覆盖，默认 `ws://127.0.0.1:3799`（其余手动 NapCat 脚本固定 `ws://127.0.0.1:3799`，示例 `config.example.yaml` 为 `ws://127.0.0.1:13799`） |
 | `.env` / `.env.example` | 程序本身不自动加载 `.env`，普通 PowerShell 需显式设置进程环境变量；VS Code 集成终端因 `.vscode/settings.json` 启用 `python.terminal.useEnvFile` 可自动加载 `.env` |
 
@@ -43,25 +44,49 @@ uv run python -m lunia.core.runtime
 
 ### 调试日志能力
 
-日志配置位于 [`core/logging.py`](../src/lunia/core/logging.py)，OpenAI 协议日志位于 [`llm/protocols/openai.py`](../src/lunia/llm/protocols/openai.py)，流式聚合响应调试日志位于 [`harness/engine.py`](../src/lunia/harness/engine.py)：
+[`lunia.logging`](../src/lunia/logging.py) 在启动时读取环境变量。角色感知 Handler 按 Logger 名称 `lunia.perception` 接收记录，以 `%(message)s` 输出到终端。工程终端与文件 Handler 排除该名称。文件以 UTF-8 追加写入。没有文件时，终端恢复工程输出，确保 `WARNING`、`ERROR` 和异常仍然可见。
 
-- **按需调试机制（`get_opt_in_debug_logger`）**：底层日志系统通过记录属性 `lunia_debug_only` 过滤详细调试日志，由上层模块自行声明，不在 `core/logging.py` 中硬编码具体业务模块名。
-- **常规模式（未设 `LUNIA_DEBUG=1`）**下，控制台输出 `INFO` 及以上日志，`logs/lunia.log` 也记录普通 `DEBUG` 日志（包括 `Actor perception` 角色视角感知文本），但过滤 `lunia_debug_only` 日志。LLM 非流式与流式请求均在 `INFO` 级记录模型、实际响应模型、`finish_reason`、`Usage` 与耗时摘要。
-- **调试模式（`LUNIA_DEBUG=1`）**：控制台与日志文件（未设 `LUNIA_FILE_LOG=0` 时）均输出：
-  - 每张图片资源的 `resource_id`、`source` 类型、`location`（URL 或本地路径）与 `mime_type`。
-  - 格式化后的 Chat Completions 请求（流式请求附带 `stream: true` 与 `stream_options: {"include_usage": true}`），包括完整工具定义和 JSON Schema、历史 Assistant 工具调用、回填的 Tool 消息及对应 `tool_call_id`。图片 Data URL 的 Base64 超过 64 字符时显示前 64 字符及原始长度。
-  - 非流式响应的完整文本、`finish_reason` 和原始工具调用字段，以及流式路径经 `StreamAggregator` 聚合后的完整 `LLMResponse`（由 `lunia.harness.engine` 输出）。
-  - 日志过程绝不记录 API Key 或 `Authorization` 请求头。
+| `LUNIA_CONSOLE` | `LUNIA_FILE_LOG` | `LUNIA_DEBUG` | 主终端 | `logs/lunia.log` |
+| --- | --- | --- | --- | --- |
+| `mixed` | 启用 | 关闭 | 感知正文、工程 `INFO+` | 工程 `DEBUG+`，过滤按需 `DEBUG` |
+| `mixed` | 启用 | `1` | 感知正文、工程 `DEBUG+` | 工程 `DEBUG+` |
+| `mixed` | `0` | 关闭 | 感知正文、工程 `INFO+` | 关闭 |
+| `mixed` | `0` | `1` | 感知正文、工程 `DEBUG+` | 关闭 |
+| `perception` | 启用 | 关闭 | 感知正文 | 工程 `DEBUG+`，过滤按需 `DEBUG` |
+| `perception` | 启用 | `1` | 感知正文 | 工程 `DEBUG+` |
+| `perception` | `0` | 关闭 | 感知正文、工程 `INFO+` | 关闭 |
+| `perception` | `0` | `1` | 感知正文、工程 `DEBUG+` | 关闭 |
+
+`LUNIA_CONSOLE` 的其他取值按 `mixed` 处理。启用文件日志时，如果文件无法打开，启动会报错。感知 Handler 仅负责终端展示，历史记录仍由各自的会话逻辑管理。
+
+LLM 在 `INFO` 级记录请求模型、响应模型、完成原因、用量和耗时。开启 `LUNIA_DEBUG=1` 后，`get_opt_in_debug_logger()` 标记的记录还会提供请求预览、非流式响应正文与工具调用、流式聚合响应及图片元信息。图片预览隐藏 URL、本地路径及 Base64 内容，仅保留图片类型、编码长度或资源元信息。请求预览只组装应用层调试字段，API Key 与鉴权头不会作为字段写入。按需日志仍可包含系统提示词、私聊、工具入参和结果，以及上游异常正文。
+
+#### 使用两个 PowerShell 终端
+
+在项目根目录的第一个终端启动 Runtime。
+
+```powershell
+$env:LUNIA_CONSOLE = 'perception'
+$env:LUNIA_FILE_LOG = '1'
+uv run python -m lunia.core.runtime
+```
+
+文件创建后，在同一目录的第二个终端实时查看工程日志。
+
+```powershell
+Get-Content .\logs\lunia.log -Encoding UTF8 -Tail 50 -Wait
+```
+
+需要查看 LLM 详细调试时，在第一个终端启动前设置 `$env:LUNIA_DEBUG = '1'`。第二个终端会显示这些新写入的记录。
 
 ### Runtime 运行与退出行为
 
 运行 `lunia.core.runtime` 后：
 
-- `actor_consumer` 将全部聊天事件（`chat.message`、`chat.poke`、`chat.recall`）投递给 `Actor.handle()`：先经共享 `resolve_event()` 补全用户与群名称，再用 `format_actor_event()` 生成纯字符串角色视角感知文本并记录 `DEBUG` 日志；排除自身行为后，对通过 `actor.response` 过滤的 `MessageEvent` 更新 `Activity` 与 `Focus`，经 `ConvService`（传入 `PromptInjection(system)`）生成回复并通过 `ActionRouter` 发送 `SendMessage`（发送成功后经 `NapCatAdapter._on_message_sent` 回流自身事件）。
-- `chat_consumer` 将全部聊天事件交给 `log_chat_event()`，同样复用 `resolve_event()` 后以 `format_chat_event()` 输出到终端和 `logs/lunia.log`。
-- `poke_consumer` 保留临时 `reply_to_poke` 演示，收到他人戳本账号时通过 `ActionRouter` 回发 `Poke`。
+- `actor_consumer` 将聊天、戳一戳和撤回事件投递给 `Actor.handle()`，由 Actor 补全名称，并通过 `lunia.perception` 展示 `format_actor_event()` 的正文。
+- 通过过滤的消息由 `ConvService` 生成回复，成功发送时合成自身事件回流。通过过滤且目标为本账号的戳一戳由 Actor 经 `ActionRouter` 回发。
 
-按 `Ctrl+C` 停止。`Runtime` 会通过 `AsyncExitStack` 按 9 步依赖逆序排空与释放：先停收新上报 → 排空总线 → 排空 `actor_consumer` 后调用 `actor.stop()` 重置状态 → 排空 `chat_consumer` 与 `poke_consumer` → 依次关闭 `NapCatAdapter`、`LLMManager` 与 `ResourceStore`。
+按 `Ctrl+C` 停止。`Runtime` 依次停收上报、排空总线与 Actor 邮箱、重置 Actor 状态，最后关闭 NapCat、LLM 与资源存储。
 
 ## API 调用组织
 
@@ -94,7 +119,7 @@ await api.user.get_stranger_info(user_id="测试用户 ID")
 - **外部输入严格校验**：在配置加载、平台报文、模型输出、工具参数、JSON Schema 和外部资源入口完成合法性检查与脱敏处理。
 - **内部可信模块遵循接口契约**：通过不可变 dataclass、清晰类型签名与只读共享（如 `RuntimeConfig`、`ToolRegistry.definitions()`）协作，避免层层重复校验和无意义的防御性复制。
 - **避免不必要的抽象**：仅为已有真实需求建模，不提前引入工厂、过度包装或空壳接口。
-- **底层基础设施不硬编码上层模块**：如 `core/logging.py` 通过 `get_opt_in_debug_logger()` 解耦模块调试过滤。
+- **底层基础设施不硬编码上层模块**：如 `lunia.logging` 通过 `get_opt_in_debug_logger()` 解耦模块调试过滤。
 - **保持核心代码直观可读**：优先显式数据流、小而内聚的函数和清晰的错误/取消传播路径。
 
 ## 检查与测试
@@ -111,17 +136,16 @@ Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收�
 | 目录 / 文件 | 覆盖范围 |
 | --- | --- |
 | `tests/test_config.py` | `config.example.yaml` 与多 Provider/模型别名加载、默认生成参数校验、非法字段与缺失密钥错误脱敏、`main()` 缺失配置退出 |
-| `tests/actor/` | `Actor` 生命周期（`start`/`stop`）、`Activity` 与 `Focus` 跨轮保持与切换、自身事件过滤、私聊白名单与非文本消息、群关键词触发、`PromptInjection` 传入与故障隔离 |
+| `tests/actor/` | `Actor` 生命周期、`Activity` 与 `Focus` 跨轮保持与切换、自身事件过滤、私聊白名单与非文本消息、群关键词触发、私聊和群聊回戳、`PromptInjection` 传入与故障隔离 |
 | `tests/formatters/` | `format_actor_event` 与 `format_chat_event` 的平台名称、位置前缀、角色视角（`你` / `自己`）、回复占位与撤回格式 |
 | `tests/adapters/napcat/` | 108 个分类 API 路由与参数、Parser（含 `message_sent` 与私聊戳一戳）、Provider（含 `NapCatConversationProvider` 与发送回流）及平台异常转换 |
-| `tests/core/` | `ActionRouter` / `ActionExecutor`、`EventBus` / `EventDispatcher` / `AsyncConsumer`、`UserNameCache` 与 `ConversationCache` 的 TTL 过期与 LRU 淘汰、以及 `LUNIA_FILE_LOG` / `LUNIA_DEBUG` 日志过滤 |
-| `tests/demo/` | 保留的 `ChatDemo` 独立回归测试（文本与 `ImageSegment` URL 登记逻辑） |
+| `tests/core/` | Action 路由与执行、事件总线与消费、TTL/LRU 缓存，以及日志环境变量组合与异常路由 |
 | `tests/harness/` | `ConvService` 动态 `PromptInjection(system)` 拼装、深度位置 `NotImplementedError`、`user` 角色校验、工具循环与 `Usage` 累计、`complete`/`stream` 整轮 Turn 裁剪、失败和取消保护、同会话串行与跨会话并发 |
-| `tests/llm/` | `LLMManager` 别名路由、模型级默认生成参数合并与关闭，OpenAI 兼容协议可选参数 `omit` 透传、工具配对、多模态图片转换与调试日志 Base64 截断 |
+| `tests/llm/` | `LLMManager` 别名路由、模型级默认生成参数合并与关闭，OpenAI 兼容协议可选参数 `omit` 透传、工具配对、多模态图片转换与调试预览脱敏 |
 | `tests/tools/` | `ToolRegistry` Draft 2020-12 Schema 校验与深拷贝隔离；`ToolExecutor` 授权优先、有限数值 JSON 解析、超时副作用边界、异常脱敏与取消传播 |
 | `tests/resources/` | `ResourceStore` 轻量登记、容量/内存上限、`URLSource` 流式下载与双层超时/禁重定向、并发信号量与幂等关闭 |
 | `tests/resolvers/` | 共享 `resolve_event()` 路由与不可变副本隔离、`UserNameResolver` / `ConversationResolver` 缓存回退、负缓存哨兵、并发写竞争保护与 TTL 过期重查 |
-| `tests/integration/` | `Runtime` 端到端离线链路（配置装配、`Actor` 接管、`Actor perception` 日志、自身回流、9 步排空与资源释放）及 `test_streaming.py`（SSE 模拟、交错 `ToolCallDelta` 聚合、流关闭清理与中断回滚） |
+| `tests/integration/` | `Runtime` 离线事件流、Actor 感知输出、自身回流、排空与资源释放，以及 SSE 模拟、工具增量聚合与中断回滚 |
 | `tests/manual/` | 需要显式运行的真实 NapCat、Harness 多轮对话、视觉模型、工具调用与流式对话联调脚本 |
 
 可以按目录单独跑某块测试，例如 `uv run pytest tests/actor tests/formatters tests/resolvers tests/test_config.py`。
@@ -133,7 +157,7 @@ Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收�
 | 命令 | 所需环境变量 | 用途 |
 | --- | --- | --- |
 | `uv run python -m tests.manual.napcat_connection` | `NAPCAT_TOKEN` | 建立连接后调用 `get_login_info`，顺便测试各等级日志输出 |
-| `uv run python -m tests.manual.napcat_events` | `NAPCAT_TOKEN` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收上报，在 `logs/lunia.log` 的 `DEBUG` 日志中查看解析结果 |
+| `uv run python -m tests.manual.napcat_events` | `NAPCAT_TOKEN` | 通过 `NapCatAdapter` 与 `EventBus` 持续接收上报，查看连接和解析诊断 |
 | `uv run python -m tests.manual.chat_ui` | `NAPCAT_TOKEN` | 用同步回调直接将原始聊天事件格式化输出到终端（不经过缓存和名称补查） |
 | `uv run python -m tests.manual.napcat_cli` | `NAPCAT_TOKEN`（可选 `NAPCAT_URL`） | 交互式调用 `NapCatAPI` 的 103 个公开异步方法（不包含 5 个以下划线开头的协议方法），支持 `list`、`help`、`exit` |
 | `uv run python -m tests.manual.harness_chat` | `DEEPSEEK_API_KEY` | 终端多轮纯文本联调，直接验证 `ConvService`（`PromptInjection`）+ `HarnessEngine` + `SessionStore` + `LLMManager` + `ResourceStore`（`max_turns=10`，输入 `/exit` 退出） |

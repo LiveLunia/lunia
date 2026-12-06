@@ -8,8 +8,8 @@ from lunia.core.events.models import (
     PokeEvent,
     RecallEvent,
 )
-from lunia.core.logging import get_logger
 from lunia.core.providers import UserProvider
+from lunia.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -72,7 +72,7 @@ class UserNameResolver:
                 user_id=user_id,
             )
         except Exception:
-            logger.exception("查询用户名称失败: user_id=%s", user_id)
+            logger.warning("查询用户名称失败: user_id=%s", user_id, exc_info=True)
             return
 
         if result is None:

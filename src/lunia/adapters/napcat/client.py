@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import websockets
 
-from lunia.core.logging import get_logger
+from lunia.logging import get_logger
 
 logger = get_logger(__name__)
 type RawEventHandler = Callable[[dict[str, Any]], None]
@@ -121,6 +121,7 @@ class NapCatClient:
             try:
                 await self.connect()
                 await self._receive_loop()
+                logger.info("NapCat WebSocket 已断开，即将重连")
 
             except (
                 OSError,

@@ -20,6 +20,7 @@ from lunia.harness import SessionKey, Turn
 from lunia.llm import LLMRequest, LLMResponse, Message, ModelConfig, ProviderConfig
 from lunia.llm.models import TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
+from lunia.logging import PERCEPTION_LOGGER_NAME
 from lunia.resources.models import BytesSource
 
 
@@ -55,10 +56,7 @@ def test_napcat_events_reach_runtime_consumers(
     conversation_type: ConversationType,
     empty_first_reply: bool,
 ) -> None:
-    logger_name = "lunia.demo.chat_events"
-    caplog.set_level(logging.INFO, logger=logger_name)
-    actor_logger_name = "lunia.actor.actor"
-    caplog.set_level(logging.DEBUG, logger=actor_logger_name)
+    caplog.set_level(logging.INFO, logger="lunia")
     is_group = conversation_type == "group"
     text = "Hello Pigeon" if is_group else "Hello from private chat"
     follow_up = "Pigeon, remember me?"
@@ -92,7 +90,6 @@ def test_napcat_events_reach_runtime_consumers(
         runtime = Runtime(runtime_config)
         assert runtime.adapter.adapter_id == "offline-napcat"
         assert runtime.actor.identity == ActorIdentity("offline-actor", "小鸽子")
-        assert not hasattr(runtime, "chat_demo")
         assert runtime.tool_registry.definitions() == ()
         source = NapCatAdapter("secondary", runtime.bus, source_url, "test-token")
         runtime.register_adapter(source)
@@ -277,22 +274,21 @@ def test_napcat_events_reach_runtime_consumers(
     asyncio.run(scenario())
 
     messages = [
-        record.getMessage() for record in caplog.records if record.name == logger_name
-    ]
-    assert len(messages) == 5 + len(replies)
-    assert messages[0] == f"{prefix} <- 离线昵称: {text}"
-    assert messages[1].endswith("戳了戳你")
-    assert messages[2].endswith("撤回了一条消息")
-    assert messages[3].endswith(f": {follow_up}")
-    assert messages[4:] == [
-        f"{prefix} <- 你: {reply}" for reply in ("Lunia 已发送", *replies)
+        record.getMessage()
+        for record in caplog.records
+        if record.name == PERCEPTION_LOGGER_NAME
     ]
     assert [
         record.getMessage()
         for record in caplog.records
-        if record.name == actor_logger_name and record.levelno == logging.DEBUG
-    ] == [
-        f"Actor perception:\n{message.replace(' <- ', ' ', 1)}" for message in messages
+        if record.name != PERCEPTION_LOGGER_NAME and (prefix in record.getMessage())
+    ] == []
+    assert messages == [
+        f"{prefix} 离线昵称: {text}",
+        f"{prefix} 离线昵称戳了戳你",
+        f"{prefix} 离线昵称撤回了一条消息",
+        f"{prefix} 离线昵称: {follow_up}",
+        *(f"{prefix} 你: {reply}" for reply in ("Lunia 已发送", *replies)),
     ]
 
 
@@ -306,18 +302,13 @@ def test_runtime_releases_owned_resources(
         runtime = Runtime(runtime_config)
         assert runtime.actor._state == ActorState()
         resource = runtime.resources.register(BytesSource(b"offline"))
-        consumers = (
-            runtime.actor_consumer,
-            runtime.chat_consumer,
-            runtime.poke_consumer,
-        )
+        consumer = runtime.actor_consumer
         workers: list[asyncio.Task[None]] = []
 
         async def inspect_startup() -> None:
             assert runtime.actor._state == ActorState(presence="online")
-            for consumer in consumers:
-                assert consumer._task is not None and not consumer._task.done()
-                workers.append(consumer._task)
+            assert consumer._task is not None and not consumer._task.done()
+            workers.append(consumer._task)
 
         async def run_client(_client: NapCatClient) -> None:
             await inspect_startup()
@@ -338,8 +329,9 @@ def test_runtime_releases_owned_resources(
             with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
                 await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
             assert runtime.actor._state == ActorState()
-            assert len(workers) == 3 and all(worker.done() for worker in workers)
-            assert all(consumer._task is None for consumer in consumers)
+            (worker,) = workers
+            assert worker.done()
+            assert consumer._task is None
             assert asyncio.all_tasks() == {asyncio.current_task()}
             with pytest.raises(RuntimeError, match="ResourceStore is closed"):
                 await runtime.resources.read(resource.id)

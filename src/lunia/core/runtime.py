@@ -1,6 +1,5 @@
 import asyncio
 from contextlib import AsyncExitStack
-from functools import partial
 
 from lunia.actor.actor import Actor, ActorIdentity
 from lunia.adapters.napcat.adapter import NapCatAdapter
@@ -11,11 +10,10 @@ from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.dispatcher import EventDispatcher
 from lunia.core.events.models import EventKind
-from lunia.core.logging import get_logger, setup_logging
 from lunia.core.providers import AdapterProviders
-from lunia.demo.chat_events import log_chat_event, reply_to_poke
 from lunia.harness import ConvService, HarnessEngine, SessionStore
 from lunia.llm.manager import LLMManager
+from lunia.logging import get_logger, setup_logging
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 from lunia.resources.store import ResourceStore
@@ -99,25 +97,10 @@ class Runtime:
         self.actor_consumer = AsyncConsumer(
             self.actor.handle,
         )
-        self.chat_consumer = AsyncConsumer(
-            partial(
-                log_chat_event,
-                providers_by_adapter=providers_by_adapter,
-                user_resolver=self.user_resolver,
-                conversation_resolver=self.conver_resolver,
-            )
-        )
-        self.poke_consumer = AsyncConsumer(
-            partial(reply_to_poke, actions=self.action_router)
-        )
-
         # 订阅事件
         chat_kinds: tuple[EventKind, ...] = ("chat.message", "chat.poke", "chat.recall")
         for kind in chat_kinds:
-            self.dispatcher.subscribe(kind, self.chat_consumer.receive)
             self.dispatcher.subscribe(kind, self.actor_consumer.receive)
-
-        self.dispatcher.subscribe("chat.poke", self.poke_consumer.receive)
 
     def register_adapter(self, adapter: NapCatAdapter) -> None:
         """按 adapter_id 注册实例提供的能力。"""
@@ -130,8 +113,6 @@ class Runtime:
 
             self.actor.start()
             self.actor_consumer.start()
-            self.chat_consumer.start()
-            self.poke_consumer.start()
 
             await self.adapter.start()
             await self.adapter.run()
@@ -155,8 +136,6 @@ class Runtime:
             cleanup.push_async_callback(self.resources.close)
             cleanup.push_async_callback(self.llm.close)
             cleanup.push_async_callback(self.adapter.stop)
-            cleanup.push_async_callback(self.poke_consumer.stop)
-            cleanup.push_async_callback(self.chat_consumer.stop)
             cleanup.callback(self.actor.stop)
             cleanup.push_async_callback(self.actor_consumer.stop)
             cleanup.push_async_callback(self.bus.stop)

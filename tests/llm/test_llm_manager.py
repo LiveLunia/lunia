@@ -215,6 +215,7 @@ def test_chat_completions_request_and_error_propagation(
     error_type: type[BaseException] | None,
     error_message: str | None,
 ) -> None:
+    monkeypatch.setenv("LUNIA_DEBUG", "1")
     caplog.set_level("DEBUG", logger="lunia.llm.protocols.openai")
     requests: list[httpx2.Request] = []
     response_text = " 离线回复\n"
@@ -416,6 +417,7 @@ def test_tool_call_round_trip_preserves_wire_payload_and_debug_logs(
     caplog: pytest.LogCaptureFixture,
     resources: ResourceStore,
 ) -> None:
+    monkeypatch.setenv("LUNIA_DEBUG", "1")
     logger = "lunia.llm.protocols.openai"
     caplog.set_level("DEBUG", logger=logger)
     api_key = "offline-secret"

@@ -3,7 +3,7 @@ from collections.abc import Callable, Mapping
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessageResult
 from lunia.core.events.models import ConversationType
-from lunia.core.logging import get_logger
+from lunia.logging import get_logger
 
 from .api import NapCatAPI
 
@@ -66,7 +66,7 @@ class NapCatMessageProvider:
                     message_id,
                 )
             except Exception:
-                logger.exception("自身消息事件回流失败")
+                logger.warning("自身消息事件回流失败", exc_info=True)
 
         return SendMessageResult(message_id)
 
@@ -141,7 +141,7 @@ class NapCatUserProvider:
             return nickname, alias
 
         except Exception:
-            logger.exception("NapCat 用户资料查询失败")
+            logger.warning("NapCat 用户资料查询失败", exc_info=True)
             return None
 
 
@@ -183,7 +183,7 @@ class NapCatConversationProvider:
             return conversation_name
 
         except Exception:
-            logger.exception("NapCat 群聊资料查询失败")
+            logger.warning("NapCat 群聊资料查询失败", exc_info=True)
             return None
 
 

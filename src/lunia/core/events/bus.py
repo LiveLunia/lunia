@@ -1,6 +1,6 @@
 import asyncio
 
-from lunia.core.logging import get_logger
+from lunia.logging import get_logger
 
 from .dispatcher import EventDispatcher
 from .models import EventEnvelope

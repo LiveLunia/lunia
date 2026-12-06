@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openai import APIStatusError, OpenAIError
 
-from lunia.core.logging import setup_logging
 from lunia.harness import (
     ConvService,
     HarnessEngine,
@@ -28,6 +27,7 @@ from lunia.llm.models import (
     parts_to_text,
     to_text,
 )
+from lunia.logging import setup_logging
 from lunia.resources.store import ResourceStore
 from lunia.tools.executor import ToolExecutor
 from lunia.tools.models import Tool

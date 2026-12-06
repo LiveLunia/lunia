@@ -2,8 +2,8 @@ from dataclasses import replace
 
 from lunia.core.cache import ConversationCache
 from lunia.core.events.models import ChatEvent, ConversationType, Platform
-from lunia.core.logging import get_logger
 from lunia.core.providers import ConversationProvider
+from lunia.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -64,7 +64,9 @@ class ConversationResolver:
                 conversation_id=conversation_id,
             )
         except Exception:
-            logger.exception("查询会话名称失败: conversation_id=%s", conversation_id)
+            logger.warning(
+                "查询会话名称失败: conversation_id=%s", conversation_id, exc_info=True
+            )
             return
 
         if self._cache.get(key) is None:
