@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
 from lunia.config import ActorConfig, NapCatConfig, RuntimeConfig
@@ -32,6 +33,7 @@ def runtime_config() -> RuntimeConfig:
         models={"configured-chat": ModelConfig("offline", "offline-model")},
         max_turns=1,
         actor=ActorConfig(
+            id="offline-actor",
             name="小鸽子",
             system_prompt="离线系统提示词",
             chat_model="configured-chat",
@@ -55,6 +57,8 @@ def test_napcat_events_reach_runtime_consumers(
 ) -> None:
     logger_name = "lunia.demo.chat_events"
     caplog.set_level(logging.INFO, logger=logger_name)
+    actor_logger_name = "lunia.actor.actor"
+    caplog.set_level(logging.DEBUG, logger=actor_logger_name)
     is_group = conversation_type == "group"
     text = "Hello Pigeon" if is_group else "Hello from private chat"
     follow_up = "Pigeon, remember me?"
@@ -87,6 +91,8 @@ def test_napcat_events_reach_runtime_consumers(
         monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
         runtime = Runtime(runtime_config)
         assert runtime.adapter.adapter_id == "offline-napcat"
+        assert runtime.actor.identity == ActorIdentity("offline-actor", "小鸽子")
+        assert not hasattr(runtime, "chat_demo")
         assert runtime.tool_registry.definitions() == ()
         source = NapCatAdapter("secondary", runtime.bus, source_url, "test-token")
         runtime.register_adapter(source)
@@ -186,9 +192,9 @@ def test_napcat_events_reach_runtime_consumers(
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
         system = Message(role="system", content=(TextPart("离线系统提示词"),))
-        first_user = Message(role="user", content=(TextPart(text),))
+        first_user = Message("user", (TextPart(f"{prefix} 离线昵称: {text}"),))
         first_turn = [] if empty_first_reply else [first_user, first_assistant]
-        second_user = Message(role="user", content=(TextPart(follow_up),))
+        second_user = Message("user", (TextPart(f"{prefix} 离线昵称: {follow_up}"),))
         assert [call.kwargs for call in complete.await_args_list] == [
             {
                 "model": "offline-model",
@@ -267,19 +273,26 @@ def test_napcat_events_reach_runtime_consumers(
             else []
         )
 
+    prefix = "[QQ][群聊 | 离线群]" if is_group else "[QQ][私聊]"
     asyncio.run(scenario())
 
     messages = [
         record.getMessage() for record in caplog.records if record.name == logger_name
     ]
     assert len(messages) == 5 + len(replies)
-    prefix = "[群聊 | 离线群]" if is_group else "[私聊]"
     assert messages[0] == f"{prefix} <- 离线昵称: {text}"
     assert messages[1].endswith("戳了戳你")
     assert messages[2].endswith("撤回了一条消息")
     assert messages[3].endswith(f": {follow_up}")
     assert messages[4:] == [
         f"{prefix} <- 你: {reply}" for reply in ("Lunia 已发送", *replies)
+    ]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == actor_logger_name and record.levelno == logging.DEBUG
+    ] == [
+        f"Actor perception:\n{message.replace(' <- ', ' ', 1)}" for message in messages
     ]
 
 
@@ -291,15 +304,32 @@ def test_runtime_releases_owned_resources(
 ) -> None:
     async def scenario() -> None:
         runtime = Runtime(runtime_config)
+        assert runtime.actor._state == ActorState()
         resource = runtime.resources.register(BytesSource(b"offline"))
-        monkeypatch.setattr(NapCatClient, "run", AsyncMock())
+        consumers = (
+            runtime.actor_consumer,
+            runtime.chat_consumer,
+            runtime.poke_consumer,
+        )
+        workers: list[asyncio.Task[None]] = []
+
+        async def inspect_startup() -> None:
+            assert runtime.actor._state == ActorState(presence="online")
+            for consumer in consumers:
+                assert consumer._task is not None and not consumer._task.done()
+                workers.append(consumer._task)
+
+        async def run_client(_client: NapCatClient) -> None:
+            await inspect_startup()
+
+        async def fail_start() -> None:
+            await inspect_startup()
+            raise RuntimeError("连接任务启动失败")
+
+        monkeypatch.setattr(NapCatClient, "run", run_client)
         try:
             if start_fails:
-                monkeypatch.setattr(
-                    runtime.adapter,
-                    "start",
-                    AsyncMock(side_effect=RuntimeError("连接任务启动失败")),
-                )
+                monkeypatch.setattr(runtime.adapter, "start", fail_start)
                 with pytest.raises(RuntimeError, match="连接任务启动失败"):
                     await asyncio.wait_for(runtime.run(), timeout=1)
             else:
@@ -307,6 +337,9 @@ def test_runtime_releases_owned_resources(
 
             with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
                 await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
+            assert runtime.actor._state == ActorState()
+            assert len(workers) == 3 and all(worker.done() for worker in workers)
+            assert all(consumer._task is None for consumer in consumers)
             assert asyncio.all_tasks() == {asyncio.current_task()}
             with pytest.raises(RuntimeError, match="ResourceStore is closed"):
                 await runtime.resources.read(resource.id)
@@ -348,6 +381,9 @@ def test_runtime_drains_replies_before_closing_connection(
         async def complete(**_kwargs: object) -> LLMResponse:
             generating.set()
             await release_reply.wait()
+            assert runtime.actor._state == ActorState(
+                "online", "chatting", Focus("offline-napcat", "private", "2")
+            )
             assert await runtime.resources.read(resource.id) == image_data
             return LLMResponse(
                 message=Message(role="assistant", content=(TextPart("排空期间回复"),)),
@@ -418,6 +454,7 @@ def test_runtime_drains_replies_before_closing_connection(
                 "resources closed",
             ]
             model.assert_awaited_once()
+            assert runtime.actor._state == ActorState()
             assert asyncio.all_tasks() == {asyncio.current_task()}
         finally:
             release_reply.set()

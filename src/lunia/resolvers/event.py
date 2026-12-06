@@ -15,6 +15,10 @@ async def resolve_event(
     user_resolver: UserNameResolver,
     conversation_resolver: ConversationResolver,
 ) -> EventEnvelope:
+    """按来源 Adapter 补全事件中的用户与会话名称，返回新的 EventEnvelope 副本。
+
+    缺少 adapter_id 或对应 Provider 时仅做缓存补全；不原地修改原始事件。
+    """
     event = envelope.event
 
     if envelope.adapter_id is not None:

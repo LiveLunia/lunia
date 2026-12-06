@@ -12,11 +12,13 @@ from lunia.llm.config import ModelConfig, ProviderConfig
 
 
 class ConfigError(ValueError):
-    pass
+    """配置加载或校验失败时抛出的启动错误。"""
 
 
 @dataclass(frozen=True, slots=True)
 class NapCatConfig:
+    """NapCat 适配器连接配置；token 不参与 repr 输出。"""
+
     adapter_id: str
     url: str
     token: str = field(repr=False)
@@ -24,6 +26,8 @@ class NapCatConfig:
 
 @dataclass(frozen=True, slots=True)
 class ActorConfig:
+    """最小 Actor 运行配置。"""
+
     id: str
     name: str
     system_prompt: str
@@ -34,6 +38,8 @@ class ActorConfig:
 
 @dataclass(frozen=True, slots=True)
 class RuntimeConfig:
+    """经校验的只读运行时配置。"""
+
     napcat: NapCatConfig
     providers: dict[str, ProviderConfig]
     models: dict[str, ModelConfig]
@@ -78,6 +84,7 @@ def _url(value: object, path: str, schemes: tuple[str, ...]) -> str:
 
 
 def _secret(value: object, path: str) -> str:
+    # 配置仅声明环境变量名，不从 YAML 读取明文密钥。
     env_name = _text(value, path)
     if "=" in env_name or "\x00" in env_name:
         raise ConfigError(f"{path} 必须是有效的环境变量名")
@@ -147,6 +154,10 @@ def _load_models(
 
 
 def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
+    """读取并校验 YAML 配置文件，返回只读的 RuntimeConfig。
+
+    按 utf-8-sig 读取，不自动加载 .env；校验跨节引用完整性，且错误不回显密钥值。
+    """
     try:
         raw: object = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:

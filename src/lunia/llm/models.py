@@ -89,7 +89,10 @@ class Usage:
 
 @dataclass(frozen=True, slots=True)
 class LLMRequest:
-    """统一模型请求契约；model 为内部别名，tools 为本轮授权的工具定义集合。"""
+    """统一模型请求契约；model 为内部别名，tools 为本轮授权工具集合。
+
+    可选生成参数非 None 时覆盖 ModelConfig 默认值，仍为 None 时协议层省略。
+    """
 
     model: str  # 内部模型名称
     messages: list[Message]

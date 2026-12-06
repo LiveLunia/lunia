@@ -27,7 +27,10 @@ PLATFORM_NAMES: dict[Platform, str] = {
 
 
 def format_segments(segments: tuple[MessageSegment, ...]) -> str:
-    """转换消息段"""
+    """将有序消息段展开为纯文本；媒体与引用仅输出占位，不触发 I/O。
+
+    AtSegment 后紧跟空格开头文本时折叠单个前导空格，避免双空格。
+    """
 
     parts: list[str] = []
     previous_at = False
@@ -66,7 +69,7 @@ def format_display_name(
     nickname: str | None,
     alias: str | None,
 ) -> str:
-    """处理显示昵称"""
+    """格式化用户显示名，优先使用会话别名。"""
     if alias:
         if nickname and nickname != alias:
             return f"({nickname}){alias}"
@@ -79,12 +82,12 @@ def format_conversation_name(
     conversation_id: str | None,
     conversation_name: str | None,
 ) -> str:
-    """处理会话名称"""
+    """返回会话展示名称，缺失时回退为未知会话占位。"""
     return conversation_name or f"({conversation_id})未知会话"
 
 
 def format_location(event: ChatEvent) -> str:
-    """处理会话位置"""
+    """生成带平台与会话类型的位置前缀（私聊省略会话名）。"""
     platform = PLATFORM_NAMES[event.platform]
 
     match event.conversation_type:
@@ -109,7 +112,7 @@ def format_location(event: ChatEvent) -> str:
 
 
 def format_chat_event(event: ChatEvent) -> str:
-    """转换聊天字段为可读UI文本"""
+    """将聊天事件格式化为带 `<-` 标记的终端观测文本（纯字符串，无 I/O）。"""
     actor = (
         "你"
         if event.account_id == event.actor_id

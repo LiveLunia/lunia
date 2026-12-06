@@ -26,7 +26,10 @@ logger = get_logger(__name__)
 
 
 class ChatDemo:
-    """临时 LLM 对话用例，用于验证完整的消息链路。"""
+    """早期 LLM 对话演示处理器，不再由 Runtime 装配（已由 Actor 接管）。
+
+    仅保留用于回归测试及 ImageSegment 接入 ResourceStore 的参考。
+    """
 
     def __init__(
         self,

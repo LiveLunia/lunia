@@ -15,6 +15,11 @@ class _CacheEntry[V]:
 
 
 class _TTLCache[K: Hashable, V]:
+    """基于单调时钟的惰性过期 + LRU 有界内存缓存。
+
+    超容时优先淘汰首个过期项，否则按 LRU 淘汰最久未访问项。
+    """
+
     def __init__(
         self,
         ttl: float,
@@ -91,7 +96,10 @@ class _UserNameEntry(TypedDict):
 
 
 class UserNameCache:
-    """Lunia 的临时显示名称缓存"""
+    """带 TTL 与 LRU 上限的进程内用户名缓存。
+
+    update() 不延长既有 TTL，避免高频局部更新阻止名称刷新；`""` 可作负缓存哨兵。
+    """
 
     def __init__(
         self,
@@ -104,7 +112,7 @@ class UserNameCache:
         )
 
     def get(self, key: _UserNameKey) -> _UserNameEntry | None:
-        """读取缓存中的名称资料"""
+        """读取未过期条目副本，避免调用方修改内部状态。"""
         entry = self._names.get(key)
 
         if entry is None:
@@ -119,6 +127,7 @@ class UserNameCache:
         nickname: str | None = None,
         alias: str | None = None,
     ) -> None:
+        """增量合并非 None 名称字段，不刷新已有条目的 TTL。"""
         if nickname is None and alias is None:
             return
 
@@ -146,7 +155,7 @@ type _ConversationKey = tuple[
 
 
 class ConversationCache:
-    """Lunia 的临时会话名称缓存"""
+    """带 TTL 与 LRU 上限的非私聊会话名缓存；私聊与空白名不写入。"""
 
     def __init__(
         self,
@@ -159,7 +168,7 @@ class ConversationCache:
         )
 
     def get(self, key: _ConversationKey) -> str | None:
-        """读取缓存中的会话名称"""
+        """读取未过期的会话名称。"""
         return self._names.get(key)
 
     def update(
@@ -167,6 +176,7 @@ class ConversationCache:
         key: _ConversationKey,
         name: str | None,
     ) -> None:
+        """写入或刷新非私聊会话的非空名称（会重置 TTL）。"""
         if not name or not name.strip() or key[2] == "private":
             return
 

@@ -395,7 +395,10 @@ class OpenAICompatibleClient:
         temperature: float | None = None,
         reasoning_effort: str | None = None,
     ) -> LLMResponse:
-        """发起非流式 Chat Completions 请求并校验返回终态、消息与用量。"""
+        """发起非流式 Chat Completions 请求并校验返回终态、消息与用量。
+
+        可选生成参数为 None 时通过 SDK `omit` 省略，沿用远端默认值。
+        """
         payload = await to_openai_messages(messages, self._resources)
         tool_payload = to_openai_tools(tools) if tools else None
         _log_request(model, max_tokens, payload, tool_payload)
@@ -474,6 +477,7 @@ class OpenAICompatibleClient:
 
         仅在收到合法 finish_reason 且底层 SSE 流完整结束后产出唯一的 StreamEnd；
         提前关闭、校验报错、网络异常或协程取消都会通过 async with stream 立即释放连接。
+        可选生成参数为 None 时同样通过 `omit` 省略。
         """
 
         payload = await to_openai_messages(messages, self._resources)

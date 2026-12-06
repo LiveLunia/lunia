@@ -1,0 +1,251 @@
+import asyncio
+import logging
+from dataclasses import replace
+from unittest.mock import Mock, call
+
+import pytest
+
+from lunia.actor.actor import Actor
+from lunia.actor.state import ActorIdentity, ActorState, Focus
+from lunia.core.actions.errors import ActionRejectedError
+from lunia.core.actions.models import SendMessage
+from lunia.core.actions.router import ActionRouter
+from lunia.core.cache import ConversationCache, UserNameCache
+from lunia.core.events.models import (
+    EventEnvelope,
+    ImageSegment,
+    MessageEvent,
+    MessagePayload,
+    TextSegment,
+)
+from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
+from lunia.harness import ConvService, HarnessResult, SessionKey
+from lunia.harness.models import PromptInjection
+from lunia.llm.models import LLMResponse, Message, TextPart
+from lunia.resolvers.conversation import ConversationResolver
+from lunia.resolvers.username import UserNameResolver
+
+IDENTITY = ActorIdentity("offline-actor", "小鸽子")
+SYSTEM_PROMPT = "以小鸽子的身份说话。"
+ADAPTER = "qq-offline"
+PRIVATE = MessageEvent(
+    platform="qq",
+    account_id="1",
+    conversation_type="private",
+    conversation_id="7",
+    conversation_name=None,
+    actor_id="7",
+    actor_name=None,
+    actor_alias=None,
+    timestamp=123,
+    payload=MessagePayload("42", (TextSegment("你好"),)),
+)
+GROUP = replace(
+    PRIVATE,
+    conversation_type="group",
+    conversation_id="10",
+    payload=MessagePayload(
+        "43",
+        (TextSegment(" PiG"), ImageSegment(None, None), TextSegment("eOn ")),
+    ),
+)
+ANSWER = Message("assistant", (TextPart("Pigeon 收到"),))
+RESULT = HarnessResult(LLMResponse(ANSWER, "offline", finish_reason="stop"), (ANSWER,))
+
+
+@pytest.fixture
+def actor_stack() -> tuple[Actor, Mock, Mock, Mock, Mock]:
+    harness = Mock(spec=ConvService)
+    actions = Mock(spec=ActionRouter)
+    user = Mock(spec=UserProvider)
+    conversation = Mock(spec=ConversationProvider)
+    harness.chat.return_value = RESULT
+    user.get_user_name.return_value = ("小明", None)
+    conversation.get_conversation_name.return_value = "离线群"
+    actor = Actor(
+        IDENTITY,
+        chat_model="configured-chat",
+        system_prompt=SYSTEM_PROMPT,
+        private_allowlist=("2", "7"),
+        group_trigger="Pigeon",
+        providers_by_adapter={
+            ADAPTER: AdapterProviders(user=user, conversation=conversation)
+        },
+        user_resolver=UserNameResolver(UserNameCache()),
+        conversation_resolver=ConversationResolver(ConversationCache()),
+        harness=harness,
+        actions=actions,
+    )
+    return actor, harness, actions, user, conversation
+
+
+def test_actor_retains_activity_and_switches_focus_between_replies(
+    actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
+) -> None:
+    actor, harness, actions, user, conversation = actor_stack
+    assert actor.identity is IDENTITY
+    assert actor._state == ActorState()
+    actor.start()
+    assert actor._state == ActorState(presence="online")
+    private_key = SessionKey(ADAPTER, "private", "7")
+    group_key = SessionKey(ADAPTER, "group", "10")
+    private_state = ActorState("online", "chatting", Focus(ADAPTER, "private", "7"))
+    group_state = ActorState("online", "chatting", Focus(ADAPTER, "group", "10"))
+
+    async def chat(key: SessionKey, *_args: object, **_kwargs: object) -> HarnessResult:
+        assert actor._state == (private_state if key == private_key else group_state)
+        return RESULT
+
+    harness.chat.side_effect = chat
+
+    async def scenario() -> None:
+        image_only = replace(
+            PRIVATE, payload=MessagePayload("42", (ImageSegment("photo.jpg", None),))
+        )
+        await actor.handle(EventEnvelope(image_only, ADAPTER))
+        assert actor._state == private_state
+        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        assert actor._state == group_state
+        own_message = replace(
+            GROUP,
+            actor_id=GROUP.account_id,
+            payload=MessagePayload("44", (TextSegment("Pigeon 收到"),)),
+        )
+        await actor.handle(EventEnvelope(own_message, ADAPTER))
+        assert actor._state == group_state
+
+    asyncio.run(scenario())
+    assert harness.chat.await_args_list == [
+        call(
+            key,
+            Message("user", (TextPart(text),)),
+            model="configured-chat",
+            injections=(PromptInjection(SYSTEM_PROMPT, "system"),),
+        )
+        for key, text in (
+            (private_key, "[QQ][私聊] 小明: [图片]"),
+            (group_key, "[QQ][群聊 | 离线群] 小明:  PiG[图片]eOn "),
+        )
+    ]
+    assert actions.execute.await_args_list == [
+        call(SendMessage(ADAPTER, "private", "7", "Pigeon 收到")),
+        call(SendMessage(ADAPTER, "group", "10", "Pigeon 收到")),
+    ]
+    assert user.get_user_name.await_args_list == [
+        call(conversation_type="private", conversation_id="7", user_id="7"),
+        call(conversation_type="group", conversation_id="10", user_id="7"),
+        call(conversation_type="group", conversation_id="10", user_id="1"),
+    ]
+    conversation.get_conversation_name.assert_awaited_once_with(
+        conversation_type="group", conversation_id="10"
+    )
+    actor.stop()
+    assert actor._state == ActorState()
+    actor.start()
+    assert actor._state == ActorState(presence="online")
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        pytest.param(
+            EventEnvelope(
+                replace(PRIVATE, conversation_id="99", actor_id="99"), ADAPTER
+            ),
+            id="private-outside-allowlist",
+        ),
+        pytest.param(
+            EventEnvelope(
+                replace(GROUP, payload=MessagePayload("43", (TextSegment("Lunia"),))),
+                ADAPTER,
+            ),
+            id="group-without-configured-keyword",
+        ),
+        pytest.param(
+            EventEnvelope(
+                replace(
+                    GROUP,
+                    payload=MessagePayload("43", (ImageSegment("Pigeon.png", None),)),
+                ),
+                ADAPTER,
+            ),
+            id="keyword-in-image-filename",
+        ),
+        pytest.param(EventEnvelope(PRIVATE), id="missing-adapter"),
+        pytest.param(
+            EventEnvelope(replace(PRIVATE, payload=MessagePayload("42", ())), ADAPTER),
+            id="empty-message",
+        ),
+        pytest.param(
+            EventEnvelope(
+                replace(
+                    PRIVATE, payload=MessagePayload("42", (TextSegment("  \t\n"),))
+                ),
+                ADAPTER,
+            ),
+            id="whitespace-only",
+        ),
+    ],
+)
+def test_actor_filters_before_starting_a_turn(
+    actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
+    envelope: EventEnvelope,
+) -> None:
+    actor, harness, actions, _, _ = actor_stack
+    actor.start()
+
+    asyncio.run(actor.handle(envelope))
+
+    harness.chat.assert_not_awaited()
+    actions.execute.assert_not_awaited()
+    assert actor._state == ActorState(presence="online")
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_log", "attempted_actions"),
+    [
+        ("model", "Actor 行为执行失败", 1),
+        ("rejected", "Actor 行动被拒绝: denied", 2),
+        ("action", "Actor 行为执行失败", 2),
+    ],
+)
+def test_actor_logs_failures_and_handles_the_next_message(
+    actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    expected_log: str,
+    attempted_actions: int,
+) -> None:
+    actor, harness, actions, _, _ = actor_stack
+    actor.start()
+    if failure == "model":
+        harness.chat.side_effect = [RuntimeError("model unavailable"), RESULT]
+    elif failure == "rejected":
+        actions.execute.side_effect = [ActionRejectedError("denied"), None]
+    else:
+        actions.execute.side_effect = [RuntimeError("action unavailable"), None]
+
+    async def scenario() -> None:
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        assert actor._state == ActorState(
+            "online", "chatting", Focus(ADAPTER, "private", "7")
+        )
+        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+
+    asyncio.run(scenario())
+
+    (record,) = [
+        record
+        for record in caplog.records
+        if record.name == "lunia.actor.actor" and record.levelno >= logging.ERROR
+    ]
+    assert record.getMessage() == expected_log
+    assert (record.exc_info is not None) is (failure != "rejected")
+    assert harness.chat.await_count == 2
+    assert actions.execute.await_count == attempted_actions
+    actions.execute.assert_awaited_with(
+        SendMessage(ADAPTER, "group", "10", "Pigeon 收到")
+    )
+    assert actor._state == ActorState(
+        "online", "chatting", Focus(ADAPTER, "group", "10")
+    )

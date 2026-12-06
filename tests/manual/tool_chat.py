@@ -18,6 +18,7 @@ from lunia.harness import (
     SessionKey,
     SessionStore,
 )
+from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import (
@@ -106,8 +107,10 @@ async def main() -> None:
         harness = ConvService(
             engine=HarnessEngine(llm, ToolExecutor(registry)),
             store=store,
-            system_prompt="当用户询问某地当前时间时，使用 get_time 工具查询。",
             max_turns=10,
+        )
+        injections = (
+            PromptInjection("当用户询问某地当前时间时，使用 get_time 工具查询。"),
         )
         key = SessionKey("terminal", "private", "tool")
         session = store.get_or_create(key)
@@ -127,6 +130,7 @@ async def main() -> None:
                 result = await harness.chat(
                     key,
                     Message("user", (TextPart(question),)),
+                    injections=injections,
                     model="tool",
                     tools=tools,
                 )

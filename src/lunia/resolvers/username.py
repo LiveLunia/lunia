@@ -33,7 +33,7 @@ def make_user_name_key(
 
 
 class UserNameResolver:
-    """补全聊天事件中的显示名称"""
+    """结合事件字段、TTL 缓存与 UserProvider 补全用户显示名称，不原地修改原始事件。"""
 
     def __init__(
         self,
@@ -42,7 +42,10 @@ class UserNameResolver:
         self._cache = cache
 
     async def fetch_missing(self, event: ChatEvent, provider: UserProvider) -> None:
-        """先使用事件和缓存，再向 Provider 补查未知字段。"""
+        """先学习事件字段并检查缓存，仅在昵称或别名缺失时向 Provider 补查。
+
+        空字段写入 `""` 作负缓存；回写前复检缓存，避免覆盖并发期间学到的新名称。
+        """
         user_id = event.actor_id
         if user_id is None:
             return

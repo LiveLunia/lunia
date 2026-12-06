@@ -104,7 +104,10 @@ class NapCatAdapter:
         content: str,
         message_id: str,
     ) -> None:
-        """自身消息发送上报"""
+        """将本 Adapter 成功发出的消息合成为自身 MessageEvent 回流至 EventBus。
+
+        不依赖平台 message_sent 上报，确保上层统一感知自身发送的消息。
+        """
         if not self._accepting_events:
             return
 

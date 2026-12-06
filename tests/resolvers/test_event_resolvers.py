@@ -15,9 +15,10 @@ from lunia.core.events.models import (
     RecallEvent,
     TextSegment,
 )
-from lunia.core.providers import ConversationProvider, UserProvider
+from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
 from lunia.formatters.ui import format_chat_event
 from lunia.resolvers.conversation import ConversationResolver
+from lunia.resolvers.event import resolve_event
 from lunia.resolvers.username import UserNameResolver
 
 
@@ -34,6 +35,85 @@ def _group_message() -> MessageEvent:
         timestamp=123,
         payload=MessagePayload("42", (TextSegment("hello"),)),
     )
+
+
+def test_resolve_event_routes_lookups_and_preserves_original_envelope() -> None:
+    event = _group_message()
+    envelope = EventEnvelope(event, "napcat-main")
+    user = AsyncMock(spec=UserProvider)
+    user.get_user_name.return_value = ("远程昵称", "远程群名片")
+    conversation = AsyncMock(spec=ConversationProvider)
+    conversation.get_conversation_name.return_value = "远程群名"
+    unused = AsyncMock(spec=UserProvider)
+
+    resolved = asyncio.run(
+        resolve_event(
+            envelope,
+            providers_by_adapter={
+                "napcat-other": AdapterProviders(user=unused),
+                "napcat-main": AdapterProviders(user=user, conversation=conversation),
+            },
+            user_resolver=UserNameResolver(UserNameCache()),
+            conversation_resolver=ConversationResolver(ConversationCache()),
+        )
+    )
+
+    assert resolved == EventEnvelope(
+        replace(
+            event,
+            actor_name="远程昵称",
+            actor_alias="远程群名片",
+            conversation_name="远程群名",
+        ),
+        "napcat-main",
+    )
+    assert resolved is not envelope and resolved.event is not event
+    assert isinstance(resolved.event, MessageEvent)
+    assert resolved.event.payload is event.payload
+    assert envelope.event is event and event == _group_message()
+    user.get_user_name.assert_awaited_once_with(
+        conversation_type="group", conversation_id="10", user_id="2"
+    )
+    conversation.get_conversation_name.assert_awaited_once_with(
+        conversation_type="group", conversation_id="10"
+    )
+    unused.get_user_name.assert_not_awaited()
+
+
+@pytest.mark.parametrize("adapter_id", [None, "unregistered", "without-providers"])
+def test_resolve_event_uses_cache_when_remote_lookup_is_unavailable(
+    adapter_id: str | None,
+) -> None:
+    event = _group_message()
+    envelope = EventEnvelope(event, adapter_id)
+    user_resolver = UserNameResolver(UserNameCache())
+    conversation_resolver = ConversationResolver(ConversationCache())
+    learned = replace(
+        event,
+        actor_name="缓存昵称",
+        actor_alias="缓存名片",
+        conversation_name="缓存群名",
+    )
+    user_resolver.resolve(learned)
+    conversation_resolver.resolve(learned)
+    unused = AsyncMock(spec=UserProvider)
+
+    resolved = asyncio.run(
+        resolve_event(
+            envelope,
+            providers_by_adapter={
+                "napcat-main": AdapterProviders(user=unused),
+                "without-providers": AdapterProviders(),
+            },
+            user_resolver=user_resolver,
+            conversation_resolver=conversation_resolver,
+        )
+    )
+
+    assert resolved == EventEnvelope(learned, adapter_id)
+    assert resolved is not envelope
+    assert envelope.event is event and event == _group_message()
+    unused.get_user_name.assert_not_awaited()
 
 
 def test_user_resolver_enriches_a_copy_using_provider_and_cache() -> None:

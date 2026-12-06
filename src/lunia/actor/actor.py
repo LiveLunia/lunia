@@ -25,6 +25,12 @@ logger = get_logger(__name__)
 
 
 class Actor:
+    """角色主体与行为协调入口。
+
+    独占角色身份、运行状态与系统提示词；接收原始事件，经感知补全和格式化后，
+    将对话组装与执行委托给 Harness。
+    """
+
     def __init__(
         self,
         identity: ActorIdentity,
@@ -52,6 +58,7 @@ class Actor:
         self._actions = actions
 
     def _build_injections(self) -> tuple[PromptInjection, ...]:
+        """构造本次对话的提示词注入条目。"""
         return (
             PromptInjection(
                 content=self._system_prompt,
@@ -64,6 +71,7 @@ class Actor:
         envelope: EventEnvelope,
         perception: str,
     ) -> None:
+        """围绕当前消息事件执行一轮对话，并将非空回复经 ActionRouter 发出。"""
         event = envelope.event
         adapter_id = envelope.adapter_id
 
@@ -76,6 +84,7 @@ class Actor:
             conversation_id=event.conversation_id,
         )
 
+        # focus 跨轮保持，不在单次 LLM 请求结束后重置。
         self._state.activity = "chatting"
         self._state.focus = Focus(
             adapter_id=adapter_id,
@@ -110,6 +119,10 @@ class Actor:
         )
 
     def _should_respond(self, envelope: EventEnvelope) -> bool:
+        """判断事件是否应触发回复。
+
+        排除自身行为以防回流自激；私聊允许非文本段，群聊需纯文本命中触发词。
+        """
         event = envelope.event
 
         if event.actor_id == event.account_id:
@@ -125,14 +138,19 @@ class Actor:
         ):
             return False
 
-        if isinstance(event, MessageEvent) and event.conversation_type == "group":
-            text = "".join(
-                segment.text
-                for segment in event.payload.segments
-                if isinstance(segment, TextSegment)
-            ).strip()
-
-            if self._group_trigger.casefold() not in text.casefold():
+        if isinstance(event, MessageEvent):
+            segments = event.payload.segments
+            if event.conversation_type == "group":
+                text = "".join(
+                    segment.text
+                    for segment in segments
+                    if isinstance(segment, TextSegment)
+                ).strip()
+                return self._group_trigger in text.casefold()
+            if not any(
+                not isinstance(segment, TextSegment) or segment.text.strip()
+                for segment in segments
+            ):
                 return False
 
         return True
@@ -142,14 +160,20 @@ class Actor:
         return self._identity
 
     def start(self) -> None:
+        """启动角色并置为在线状态。"""
         self._state.presence = "online"
 
     def stop(self) -> None:
+        """停止角色，置为离线并重置活动与焦点。"""
         self._state.presence = "offline"
         self._state.activity = "idle"
         self._state.focus = None
 
     async def handle(self, envelope: EventEnvelope) -> None:
+        """处理单条原始事件：完成感知补全、角色视角格式化与行为分发。
+
+        未触发回复的事件仅记入调试日志；内部捕获执行异常，避免中断消费循环。
+        """
         resolved = await resolve_event(
             envelope,
             providers_by_adapter=self._providers_by_adapter,

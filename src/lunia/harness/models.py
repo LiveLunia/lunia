@@ -8,11 +8,17 @@ from lunia.llm.models import LLMResponse, Message, StreamEvent, Usage
 # 不代表当前 Turn 已提交；回调抛异常或被取消时会中止当前流并触发底层流关闭。
 type StreamHandler = Callable[[StreamEvent], Awaitable[None]]
 
+# 注入位置："system" 为系统提示词；int 为深度注入预留（尚未实现）。
 type PromptPosition = Literal["system"] | int
 
 
 @dataclass(frozen=True, slots=True)
 class PromptInjection:
+    """单次请求的提示词注入条目。
+
+    仅动态组装进当次请求，不写入 Session 历史；目前仅支持 position="system"。
+    """
+
     content: str
     position: PromptPosition = "system"
 

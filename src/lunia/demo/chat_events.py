@@ -20,6 +20,7 @@ async def log_chat_event(
     user_resolver: UserNameResolver,
     conversation_resolver: ConversationResolver,
 ) -> None:
+    """补全事件名称并以 UI 格式记录聊天日志。"""
     resolved = await resolve_event(
         envelope,
         providers_by_adapter=providers_by_adapter,
@@ -31,6 +32,7 @@ async def log_chat_event(
 
 
 async def reply_to_poke(envelope: EventEnvelope, *, actions: ActionRouter) -> None:
+    """临时被戳回戳处理器，后续将并入 Actor。"""
     event = envelope.event
     if not isinstance(event, PokeEvent) or envelope.adapter_id is None:
         return

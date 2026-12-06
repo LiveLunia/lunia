@@ -26,6 +26,8 @@ logger = get_logger(__name__)
 
 
 class Runtime:
+    """进程内核心模块装配与运行生命周期编排器。"""
+
     def __init__(self, config: RuntimeConfig) -> None:
         # 创建事件分发
         self.dispatcher = EventDispatcher()
@@ -52,7 +54,7 @@ class Runtime:
         # 创建资源管理器
         self.resources = ResourceStore()
 
-        # 实例能力由行动路由和聊天日志共用。
+        # 实例能力由 ActionRouter 与 resolve_event 共用。
         providers_by_adapter: dict[str, AdapterProviders] = {}
         self.action_router = ActionRouter(providers_by_adapter)
         self.register_adapter(self.adapter)
@@ -118,13 +120,15 @@ class Runtime:
         self.dispatcher.subscribe("chat.poke", self.poke_consumer.receive)
 
     def register_adapter(self, adapter: NapCatAdapter) -> None:
-        """注册实例提供的能力。"""
+        """按 adapter_id 注册实例提供的能力。"""
         self.action_router.register(adapter.adapter_id, adapter.providers)
 
     async def run(self) -> None:
+        """启动运行时各组件，退出或异常时保证执行逆序清理。"""
         try:
             await self.bus.start()
 
+            self.actor.start()
             self.actor_consumer.start()
             self.chat_consumer.start()
             self.poke_consumer.start()
@@ -142,6 +146,10 @@ class Runtime:
             await self._shutdown()
 
     async def _shutdown(self) -> None:
+        """经 AsyncExitStack 按依赖逆序排空并释放资源。
+
+        先停收新事件并保留连接处理在途回包，最后关闭 LLM 与 ResourceStore。
+        """
         # 按注册的逆序清理，任一阶段失败时仍会执行剩余步骤。
         async with AsyncExitStack() as cleanup:
             cleanup.push_async_callback(self.resources.close)
@@ -149,12 +157,14 @@ class Runtime:
             cleanup.push_async_callback(self.adapter.stop)
             cleanup.push_async_callback(self.poke_consumer.stop)
             cleanup.push_async_callback(self.chat_consumer.stop)
+            cleanup.callback(self.actor.stop)
             cleanup.push_async_callback(self.actor_consumer.stop)
             cleanup.push_async_callback(self.bus.stop)
             cleanup.callback(self.adapter.stop_accepting_events)
 
 
 async def main() -> None:
+    """加载默认配置并启动 Runtime。"""
     try:
         config = load_config()
     except ConfigError as exc:

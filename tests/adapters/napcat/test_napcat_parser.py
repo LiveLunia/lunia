@@ -384,7 +384,7 @@ def test_event_and_envelope_fields_are_frozen() -> None:
             pytest.fail("未匹配到含文本段的消息事件")
 
 
-def test_format_segments_preserves_existing_display() -> None:
+def test_format_segments_displays_placeholders_in_order() -> None:
     segments = (
         AtSegment("all"),
         TextSegment(" hello"),
@@ -397,5 +397,5 @@ def test_format_segments_preserves_existing_display() -> None:
         UnknownSegment("extension", None),
     )
     assert format_segments(segments) == (
-        "@全体成员 hello\n↳ [引用消息 42]\n[图片][语音][视频][合并转发][JSON卡片][extension]"
+        "@全体成员 hello\n↳ [引用消息, 尚未展开]\n[图片][语音][视频][合并转发][JSON卡片][extension]"
     )

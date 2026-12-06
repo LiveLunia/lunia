@@ -146,7 +146,7 @@ class NapCatUserProvider:
 
 
 class NapCatConversationProvider:
-    """通过 NapCat API 提供群聊名称信息。"""
+    """通过 NapCat API 查询群聊名称，私聊或查询失败返回 None。"""
 
     def __init__(self, api: NapCatAPI) -> None:
         self._api = api

@@ -19,6 +19,7 @@ from openai import APIStatusError, OpenAIError
 
 from lunia.core.logging import setup_logging
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
+from lunia.harness.models import PromptInjection
 from lunia.llm import LLMManager, ModelConfig, ProviderConfig, StreamEnd, StreamEvent
 from lunia.llm.models import Message, TextDelta, TextPart, ToolDefinition
 from lunia.resources.store import ResourceStore
@@ -66,6 +67,11 @@ async def chat_turn(
             key,
             Message("user", (TextPart(question),)),
             tools=tools,
+            injections=(
+                PromptInjection(
+                    "请用中文回答。当用户询问某地当前时间时，使用 get_time 工具查询。"
+                ),
+            ),
             stream=True,
             on_event=receive,
         )
@@ -109,7 +115,6 @@ def main() -> None:
         service = ConvService(
             HarnessEngine(llm, ToolExecutor(registry)),
             SessionStore(),
-            "请用中文回答。当用户询问某地当前时间时，使用 get_time 工具查询。",
             max_turns=10,
         )
         key = SessionKey("terminal", "private", "stream")

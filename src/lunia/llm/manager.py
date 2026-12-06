@@ -33,6 +33,7 @@ class LLMManager:
         self,
         request: LLMRequest,
     ) -> tuple[LLMRequest, OpenAICompatibleClient]:
+        """解析模型别名并合并模型级默认生成参数（请求显式值优先）。"""
         if self._closed:
             raise RuntimeError("LLMManager 已关闭")
 

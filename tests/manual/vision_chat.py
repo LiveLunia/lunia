@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lunia.core.logging import setup_logging
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
+from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import ImagePart, Message, TextPart, to_text
@@ -56,8 +57,8 @@ async def main() -> None:
         harness = ConvService(
             engine=HarnessEngine(llm, ToolExecutor(ToolRegistry())),
             store=SessionStore(),
-            system_prompt="请根据用户提供的图片回答问题。",
         )
+        injections = (PromptInjection("请根据用户提供的图片回答问题。"),)
         key = SessionKey("terminal", "private", "vision")
         resource = resources.register(source, mime_type=mime_type)
         first_turn = True
@@ -72,7 +73,9 @@ async def main() -> None:
             text = TextPart(question)
             content = (ImagePart(resource.id), text) if first_turn else (text,)
             message = Message(role="user", content=content)
-            result = await harness.chat(key, message, model="vision")
+            result = await harness.chat(
+                key, message, model="vision", injections=injections
+            )
             first_turn = False
             print(f"模型：{to_text(result.response.message)}")
             print(f"Token 用量：{result.usage}")

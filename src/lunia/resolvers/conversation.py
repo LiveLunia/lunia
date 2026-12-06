@@ -27,7 +27,7 @@ def make_conversation_key(
 
 
 class ConversationResolver:
-    """补全聊天事件中的会话名称"""
+    """结合事件字段、TTL 缓存与 ConversationProvider 补全非私聊会话名称。"""
 
     def __init__(self, cache: ConversationCache) -> None:
         self._cache = cache
@@ -37,7 +37,10 @@ class ConversationResolver:
         event: ChatEvent,
         provider: ConversationProvider,
     ) -> None:
-        """先使用事件和缓存，再向 Provider 补查未知字段。"""
+        """仅在非私聊会话名称缺失时向 Provider 补查并回填缓存。
+
+        失败或空白不写负缓存；回写前复检缓存，避免覆盖并发期间学到的新名称。
+        """
         if event.conversation_type == "private":
             return
 

@@ -10,6 +10,7 @@ import pytest
 from openai import APIConnectionError, AsyncOpenAI
 
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore, Turn
+from lunia.harness.models import PromptInjection
 from lunia.llm import LLMManager, LLMRequest, LLMResponse, Message, Usage
 from lunia.llm.aggregator import StreamAggregator
 from lunia.llm.config import ModelConfig, ProviderConfig
@@ -29,6 +30,7 @@ from lunia.tools.registry import ToolRegistry
 
 MODEL = "offline-model"
 QUESTION = Message("user", (TextPart("Hello"),))
+INJECTIONS = (PromptInjection("System"),)
 KEY = SessionKey("offline", "private", "stream")
 DONE = b"data: [DONE]\n\n"
 
@@ -142,8 +144,10 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
         body = Body(text_frames())
         async with offline_manager(monkeypatch, body) as (manager, requests):
             engine = HarnessEngine(manager, ToolExecutor(ToolRegistry()))
-            service = ConvService(engine, store, "System")
-            result = await service.chat(KEY, QUESTION, stream=True, on_event=receive)
+            service = ConvService(engine, store)
+            result = await service.chat(
+                KEY, QUESTION, injections=INJECTIONS, stream=True, on_event=receive
+            )
             assert body.closed
 
         usage = Usage(4, 2, 6)
@@ -342,11 +346,12 @@ def test_interleaved_tool_calls_wait_for_valid_end_and_usage_tail(
             requests,
         ):
             engine = HarnessEngine(manager, ToolExecutor(registry))
-            service = ConvService(engine, store, "System")
+            service = ConvService(engine, store)
             talk = service.chat(
                 KEY,
                 QUESTION,
                 tools=registry.definitions(),
+                injections=INJECTIONS,
                 stream=True,
                 on_event=receive,
             )
@@ -449,8 +454,10 @@ def test_stream_cleanup_and_interrupted_turn(
 
             store = SessionStore()
             engine = HarnessEngine(manager, ToolExecutor(ToolRegistry()))
-            service = ConvService(engine, store, "System")
-            talk = service.chat(KEY, QUESTION, stream=True, on_event=receive)
+            service = ConvService(engine, store)
+            talk = service.chat(
+                KEY, QUESTION, injections=INJECTIONS, stream=True, on_event=receive
+            )
             if mode.startswith("cancel-"):
                 async with asyncio.timeout(5):
                     task = asyncio.create_task(talk)

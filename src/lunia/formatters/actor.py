@@ -13,7 +13,10 @@ from .ui import (
 
 
 def format_actor_event(event: ChatEvent) -> str:
-    """转换聊天字段为可读UI文本"""
+    """将已补全的聊天事件格式化为角色视角的纯字符串。
+
+    自身账号呈现为「你」或「自己」；纯字符串转换，不执行 I/O 或引用展开。
+    """
     actor = (
         "你"
         if event.account_id == event.actor_id

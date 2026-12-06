@@ -3,6 +3,7 @@ import os
 from contextlib import AsyncExitStack
 
 from lunia.harness import ConvService, HarnessEngine, SessionKey, SessionStore
+from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
 from lunia.llm.manager import LLMManager
 from lunia.llm.models import Message, TextPart, to_text
@@ -37,9 +38,9 @@ async def main() -> None:
         harness = ConvService(
             engine=engine,
             store=store,
-            system_prompt="你是小鸽子，一个自然可爱的虚拟角色。",
             max_turns=10,
         )
+        injections = (PromptInjection("你是小鸽子，一个自然可爱的虚拟角色。"),)
 
         key = SessionKey(
             adapter_id="terminal",
@@ -57,7 +58,7 @@ async def main() -> None:
                 continue
 
             message = Message(role="user", content=(TextPart(content),))
-            result = await harness.chat(key, message)
+            result = await harness.chat(key, message, injections=injections)
             print(f"小鸽子：{to_text(result.response.message)}")
             print(f"Token 用量：{result.usage}")
 
