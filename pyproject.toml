@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-lunia = "lunia.__main__:main"
+lunia = "lunia.cli:main"
 
 [tool.ruff]
 target-version = "py313"
