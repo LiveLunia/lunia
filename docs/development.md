@@ -2,23 +2,16 @@
 
 ## 环境与命令
 
-项目使用 Python 3.13 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。
+项目使用 Python 3.14 和 `uv`，版本与依赖约束以 [pyproject.toml](../pyproject.toml)、[uv.lock](../uv.lock) 和 [.python-version](../.python-version) 为准。
 
-在普通本机 PowerShell 中安装锁定依赖并验证入口：
+在普通本机 PowerShell 中安装锁定依赖并检查 Python 版本：
 
 ```powershell
 uv sync --locked
 uv run python --version
-uv run lunia
 ```
 
-`uv sync` 默认安装 `dev` 依赖组。`uv run lunia` 和 `uv run python -m lunia` 都会走到初始化占位入口，只打印提示并退出；运行 QQ + Actor + Harness 完整运行时请使用：
-
-```powershell
-uv run python -m lunia.core.runtime
-```
-
-启动前按示例准备项目根目录的 `config.yaml`，并设置配置指定的密钥环境变量。输入示例见 [README 快速开始](../README.md#环境要求与快速开始)。
+`uv sync` 默认安装 `dev` 依赖组。`uv run lunia` 和 `uv run python -m lunia` 都会启动完整运行时并尝试连接 NapCat。启动前按示例准备项目根目录的 `config.yaml`，并设置配置指定的密钥环境变量。输入示例见 [README 快速开始](../README.md#环境要求与快速开始)。
 
 ## 最小 YAML 运行配置与调试日志
 
@@ -131,7 +124,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Ruff 目标版本为 Python 3.13，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例并跳过 `tests/manual/`。异步测试由同步测试函数通过 `asyncio.run()` 驱动，离线测试使用替身，无需真实 NapCat 或 LLM 环境变量。
+Ruff 目标版本为 Python 3.14，行宽 88，排除 `ref/`。pytest 默认收集 `tests/` 下 `test_*.py` 中的用例并跳过 `tests/manual/`。异步测试由同步测试函数通过 `asyncio.run()` 驱动，离线测试使用替身，无需真实 NapCat 或 LLM 环境变量。
 
 | 目录 / 文件 | 覆盖范围 |
 | --- | --- |

@@ -3,7 +3,7 @@ name = "lunia"
 version = "0.1.0"
 description = "An autonomous AI character framework for persistent virtual companionship"
 readme = "README.md"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "httpx>=0.29.0",
     "jsonschema>=4.26.0",
@@ -16,7 +16,7 @@ dependencies = [
 lunia = "lunia.cli:main"
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 line-length = 88
 extend-exclude = ["ref"]
 

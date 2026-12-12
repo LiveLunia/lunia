@@ -55,7 +55,7 @@ async def get_time(arguments: dict[str, object]) -> str:
     timezone = cast(str, arguments["timezone"])
     try:
         zone = ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, ValueError):
+    except ZoneInfoNotFoundError, ValueError:
         return "无效的 IANA 时区，请使用 Asia/Shanghai 这类时区名称。"
 
     return json.dumps(

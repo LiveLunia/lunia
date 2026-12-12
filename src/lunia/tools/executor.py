@@ -90,7 +90,7 @@ class ToolExecutor:
                 parse_constant=_parse_finite_float,
                 parse_float=_parse_finite_float,
             )
-        except (ValueError, TypeError, RecursionError):
+        except ValueError, TypeError, RecursionError:
             log("invalid_json")
             return make_tool_result(call, "非法的参数解析")
 

@@ -1,6 +1,6 @@
 # Lunia
 
-![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Python 3.14](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![开发状态：早期开发](https://img.shields.io/badge/开发状态-早期开发-orange)
 ![QQ / NapCat](https://img.shields.io/badge/QQ-NapCat-12B7F5)
 ![Check：Ruff](https://img.shields.io/badge/Check-Ruff-D7FF64?logo=ruff&logoColor=black)
@@ -52,24 +52,23 @@ Lunia 面向持续的角色陪伴，希望逐步长出稳定的人格、连贯�
 
 ## 环境要求与快速开始
 
-项目使用 Python **3.13**（`>=3.13,<3.14`）和 `uv` 管理环境。运行依赖包含 `httpx`、`jsonschema`、`openai`、`PyYAML` 和 `websockets`，开发依赖包含 `pytest`、`ruff` 与 `types-pyyaml`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
+项目使用 Python **3.14**（`>=3.14,<3.15`）和 `uv` 管理环境。运行依赖包含 `httpx`、`jsonschema`、`openai`、`PyYAML` 和 `websockets`，开发依赖包含 `pytest`、`ruff` 与 `types-pyyaml`，具体约束见 [pyproject.toml](pyproject.toml)。QQ 联调需要本机运行已登录并开启 WebSocket 服务的 NapCat。
 
-在项目根目录的 PowerShell 中安装依赖并验证入口：
+在项目根目录的 PowerShell 中安装依赖并检查 Python 版本：
 
 ```powershell
 uv sync --locked
 uv run python --version
-uv run lunia
 ```
 
-`uv run lunia` 目前只会输出“Lunia工程已初始化。”并退出，不建立聊天连接。
+`uv run lunia` 会启动完整运行时并尝试连接 NapCat。请先完成以下配置。
 
 要运行 QQ + Actor + Harness 运行时，在项目根目录将 [config.example.yaml](config.example.yaml) 复制为 `config.yaml`（已有文件直接编辑）。在 `actor.response.private_allowlist` 中填入允许私聊回复的 QQ 号（每个 QQ 号都用引号括起），将 `napcat.url` 改为实际的 WebSocket 地址，并将 NapCat 的消息上报格式设为消息段数组。在 PowerShell 中设置配置指定的密钥环境变量并启动（以下命令使用示例中的变量名）：
 
 ```powershell
 $env:NAPCAT_TOKEN = [System.Net.NetworkCredential]::new("", (Read-Host "请输入 NapCat Token" -AsSecureString)).Password
 $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "请输入 DeepSeek API Key" -AsSecureString)).Password
-uv run python -m lunia.core.runtime
+uv run lunia
 ```
 
 启动后会连接 QQ，由 `Actor` 展示感知正文并处理多轮聊天和回戳。按 `Ctrl+C` 停止。可通过 `$env:LUNIA_DEBUG = "1"` 查看 LLM 调试日志，或通过 `$env:LUNIA_FILE_LOG = "0"` 关闭文件日志。程序从进程环境读取变量，VS Code 集成终端可按工作区配置加载 `.env`。

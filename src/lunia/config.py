@@ -164,7 +164,7 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
         raise ConfigError(
             f"找不到 {path}，请参考 config.example.yaml 创建配置"
         ) from None
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         raise ConfigError(f"无法以 UTF-8 读取配置文件 {path}") from None
     except MarkedYAMLError as exc:
         mark = exc.problem_mark
