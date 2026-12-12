@@ -58,14 +58,14 @@ def test_resolve_event_routes_lookups_and_preserves_original_envelope() -> None:
         )
     )
 
-    assert resolved == EventEnvelope(
-        replace(
-            event,
-            actor_name="远程昵称",
-            actor_alias="远程群名片",
-            conversation_name="远程群名",
-        ),
-        "napcat-main",
+    assert resolved.event_id == envelope.event_id
+    assert resolved.created_at == envelope.created_at
+    assert resolved.adapter_id == "napcat-main"
+    assert resolved.event == replace(
+        event,
+        actor_name="远程昵称",
+        actor_alias="远程群名片",
+        conversation_name="远程群名",
     )
     assert resolved is not envelope and resolved.event is not event
     assert isinstance(resolved.event, MessageEvent)
@@ -110,7 +110,7 @@ def test_resolve_event_uses_cache_when_remote_lookup_is_unavailable(
         )
     )
 
-    assert resolved == EventEnvelope(learned, adapter_id)
+    assert resolved == replace(envelope, event=learned)
     assert resolved is not envelope
     assert envelope.event is event and event == _group_message()
     unused.get_user_name.assert_not_awaited()

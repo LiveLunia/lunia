@@ -217,22 +217,18 @@ def test_napcat_events_reach_runtime_consumers(
         ]
         assert len(own_messages) == len(replies)
         for reply, envelope in zip(replies, own_messages, strict=True):
-            assert envelope == EventEnvelope(
-                MessageEvent(
-                    platform="qq",
-                    account_id="1",
-                    conversation_type=conversation_type,
-                    conversation_id=conversation_id,
-                    conversation_name=None,
-                    actor_id="1",
-                    actor_name=None,
-                    actor_alias=None,
-                    timestamp=envelope.event.timestamp,
-                    payload=MessagePayload(
-                        str(reply_ids[reply]), (TextSegment(reply),)
-                    ),
-                ),
-                adapter_id="secondary",
+            assert envelope.adapter_id == "secondary"
+            assert envelope.event == MessageEvent(
+                platform="qq",
+                account_id="1",
+                conversation_type=conversation_type,
+                conversation_id=conversation_id,
+                conversation_name=None,
+                actor_id="1",
+                actor_name=None,
+                actor_alias=None,
+                timestamp=envelope.event.timestamp,
+                payload=MessagePayload(str(reply_ids[reply]), (TextSegment(reply),)),
             )
         send_target = {"group_id": "10"} if is_group else {"user_id": "2"}
         assert [call for call in api_calls if call[1] == "send_msg"] == [

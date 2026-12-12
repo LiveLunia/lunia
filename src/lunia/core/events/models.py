@@ -1,6 +1,8 @@
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
+from uuid import UUID, uuid7
 
 Platform = Literal["qq", "wechat", "telegram", "discord", "web", "cli"]
 ConversationType = Literal["private", "group", "channel"]
@@ -160,3 +162,20 @@ type LuniaEvent = ChatEvent
 class EventEnvelope:
     event: LuniaEvent
     adapter_id: str | None = None
+    event_id: str = field(default_factory=lambda: f"evt_{uuid7().hex}")
+    created_at: int = field(init=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.event_id, str):
+            raise TypeError("event_id must be a string")
+        if not re.fullmatch(r"evt_[0-9a-f]{32}", self.event_id):
+            raise ValueError(
+                "event_id must be evt_ followed by 32 lowercase hex digits"
+            )
+
+        uid = UUID(self.event_id.removeprefix("evt_"))
+
+        if uid.version != 7:
+            raise ValueError("Event ID must be a UUIDv7")
+
+        object.__setattr__(self, "created_at", uid.time)
