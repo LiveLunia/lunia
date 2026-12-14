@@ -35,6 +35,7 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 | `actor/` | R2 最小角色主体层：`state.py` 定义 `ActorIdentity`、`ActorState`、`Presence`、`Activity`、`Focus`；`actor.py` 实现 `Actor`，正式接管 `Runtime` 聊天响应，统筹全事件感知补全、角色视角格式化、最小回复过滤、提示词注入与出站行动。 |
 | `adapters/napcat/` | 维护 WebSocket 连接（Bearer 鉴权、重连、`echo` 请求匹配）、将受支持 OneBot 上报（`message`、`message_sent`、戳一戳、撤回）解析为不可变 `ChatEvent`、按 6 个分类提供 108 个 `NapCatAPI` 方法；通过 `NapCatMessageProvider` / `NapCatUserProvider` / `NapCatConversationProvider` 暴露能力，并在消息发送成功后通过 `_on_message_sent` 将自身消息合成为 `MessageEvent` 回流至 `EventBus`。 |
 | `core/events/` | 定义不可变聊天事件与 `EventEnvelope`，提供有界 FIFO 事件总线 `EventBus`、按 `event.kind` 同步派发的 `EventDispatcher`，以及各自带独立邮箱串行执行的 `AsyncConsumer`。 |
+| `core/history/` | 提供基于 SQLite（WAL）的追加式事件存储 `HistoryStore`，持久化 `EventEnvelope` 并支持按时间顺序查询最近事件（当前为独立模块，尚未接入 `Runtime` 与 `Actor`）。 |
 | `core/actions/`、`core/providers.py` | 定义 `AdapterProviders`（`message` / `user` / `conversation`）能力集合与 `SendMessage` / `Poke` 行动模型；`ActionRouter` 按 `adapter_id` 定位实例能力，`ActionExecutor` 分发执行；错误类型定义在 `core/actions/errors.py`。 |
 | `resolvers/`、`core/cache.py` | `core/cache.py` 提供基于单调时钟的 TTL + LRU 有界内存缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024）；`resolvers/event.py` 提供共享补全函数 `resolve_event()`，协同 `UserNameResolver` 与 `ConversationResolver` 返回补全后的 `EventEnvelope` 副本，不修改原始事件。 |
 | `formatters/` | 纯字符串呈现层，无资源读取、网络查询或模型调用：`ui.py` 维护 `PLATFORM_NAMES`、位置/昵称/消息段格式化及带 `<-` 标记的观测格式 `format_chat_event()`；`actor.py` 复用基础规则提供无方向标记、面向角色视角（`你` / `自己`）的 `format_actor_event()`。 |
@@ -87,7 +88,7 @@ R2 阶段引入最小 `Actor`（`src/lunia/actor/actor.py`、`state.py`），负
   - 仅在 `MessageEvent` 通过过滤后进入 `_chat()`：更新 `activity` 与 `focus`，将角色视角感知字符串包装为 `role="user"` 消息交给 `ConvService.chat()`，再把非空文本回复经 `ActionRouter.execute(SendMessage(...))` 发回来源实例。
   - `ActionRejectedError` 与其他未预期异常在 `Actor.handle()` 内捕获并记录日志，确保单条事件故障不中断消费循环。
 - **未触发模型调用事件的现状**：
-  - 自身事件、被过滤的消息、`PokeEvent` 与 `RecallEvent` 同样会走完 `resolve_event()` 和 `format_actor_event()`，正文由 `lunia.perception` 输出到终端，独立的角色 `History` 尚待实现。
+  - 自身事件、被过滤的消息、`PokeEvent` 与 `RecallEvent` 同样会走完 `resolve_event()` 和 `format_actor_event()`，正文由 `lunia.perception` 输出到终端；底层 `HistoryStore` 虽已实现，但尚未接入 `Actor` 主链路。
 
 ### Resolver、Formatter 与 Actor 的分离关系
 
@@ -178,7 +179,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 | 纯字符串 Actor / UI Formatter | **已实现（R2）** | `formatters/actor.py` 与 `formatters/ui.py` 实现 `PLATFORM_NAMES`、位置前缀、角色视角（`你` / `自己`）与媒体/引用占位符。 |
 | `PromptInjection`（`system` 位置） | **已实现（R2）** | `Actor` 持有 `system_prompt` 并传入 `PromptInjection(position="system")`；`ConvService` 动态拼装头部 `system` 消息；整数深度注入抛出 `NotImplementedError`。 |
 | Harness 工具循环、Streaming 与多模态图片协议 | **已实现（已联调）** | `ConvService`、`HarnessEngine`、`ToolRegistry` / `ToolExecutor`、`StreamAggregator` 与 `ResourceStore` 均通过离线测试与真实 API 联调；但 `Actor` 聊天主链路当前默认传空工具且只发送纯文本感知。 |
-| 独立角色 `History` 与持久化 | **计划中（未实现）** | 未触发模型调用的事件（被过滤消息、自身回流、戳一戳、撤回）在感知终端展示，独立角色历史尚待实现；`SessionStore`、`ResourceStore` 与名称缓存均无持久化。 |
+| `HistoryStore` 与角色 `History` | **部分实现** | `core/history/store.py` 已实现基于 SQLite（WAL）的追加式 `HistoryStore`（支持 `EventEnvelope` 持久化与按时间序查询最近事件），但尚未接入 `Runtime` 与 `Actor`；完整角色 `History` 链路以及 `SessionStore`、`ResourceStore` 与名称缓存持久化仍未实现。 |
 | 深度注入、多模态按需感知、引用展开、时间感知 | **计划中（未实现）** | 均处于设计或待实现阶段，未进入生产代码。 |
 | 完整注意力/行为调度、主动取消与多平台演进 | **计划中（未实现）** | 当前仅支持被动取消传播（`aclosing`）与单会话最小过滤。 |
 | `Concerns` / `Decision` / `XMLite` / `Capability` / `Memory` / 游戏 | **研究中候选（未实现）** | 属于探索性研究方向，均未定型，不作为当前已承诺接口。 |
@@ -187,7 +188,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 ### 当前已知限制与技术债
 
-1. **未触发模型调用的事件尚未入史**：`Actor.handle()` 虽然对所有事件都执行了补全与格式化，但未触发 `_chat()` 的事件不会进入 `Session.turns`，也尚无独立的角色 `History` 存储，导致模型在后续对话中看不到之前被过滤的群聊背景、撤回或戳一戳事件。
+1. **未触发模型调用的事件尚未入史**：`Actor.handle()` 虽然对所有事件都执行了补全与格式化，但未触发 `_chat()` 的事件不会进入 `Session.turns`；底层 `HistoryStore` 虽已实现但尚未接入 `Runtime` 与 `Actor`，模型在后续对话中仍看不到之前被过滤的群聊背景、撤回或戳一戳事件。
 2. **多模态尚未接入 `Actor` 主链路**：`Actor._chat()` 当前仅将 `format_actor_event()` 的纯字符串结果（图片显示为 `[图片]`）发送给 `ConvService`；`FilePart` 在协议层仍抛出 `NotImplementedError`。
 3. **运行时入站串行消费**：尽管 `ConvService` 支持跨 `SessionKey` 并发，但 `Runtime` 将 `Actor.handle` 挂在单个 `actor_consumer` 邮箱上，目前跨会话事件仍按单邮箱顺序消费。
 4. **取消边界与送达确认**：当前仅支持被动取消传播与历史原子保护，尚无外部主动取消句柄或实时补话打断；已执行工具的外部副作用不会回滚，且 `ConvService` 提交 `Turn` 早于 `ActionRouter.execute(SendMessage)`，尚未区分“模型生成成功”与“平台送达确认”。
@@ -195,7 +196,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
    - `URLSource` 尚无 SSRF 防护（未拦截回环地址、内网 IP 段或非白名单域名），假定调用方仅传入可信 URL。
    - `FileSource` 尚无根目录白名单或路径穿越校验。
    - `ConvService` 按 `max_turns` 裁剪旧轮次时不会自动调用 `ResourceStore.remove()`；长驻运行需配合资源回收治理；同一本地 `FileSource` 在多轮窗口内目前每轮会重复读盘与 Base64 编码。
-6. **无持久化能力**：`ActorState`、`SessionStore`、`ResourceStore` 与 Resolver 缓存均仅驻留进程内存，重启后全部清空。
+6. **运行时状态尚未持久化**：除独立的 `HistoryStore`（尚未接入 `Runtime`）外，`ActorState`、`SessionStore`、`ResourceStore` 与 Resolver 缓存均仅驻留进程内存，重启后全部清空。
 
 ### 开放问题与后续研究清单
 
@@ -204,7 +205,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 1. **深度提示词注入语义及 Studio 兼容设计**：`PromptInjection.position: int` 的基准锚点（按消息条数还是按 Turn 计数、从尾部 0 还是 1 起算、遇到工具调用中间步如何定位）、同深度多条注入的稳定排序，以及与外部预设/Studio 生态的兼容映射方式。
 2. **`assistant` 等消息角色的注入与 Provider 兼容性**：若未来支持注入非 `system` 角色（如 `user` / `assistant` 预填或上下文提示），如何处理不同模型 Provider 对尾部 `assistant` 消息、连续同角色消息、原生思考字段（如 `reasoning_content` / `thoughtSignature`）及严格工具配对的协议约束。
 3. **基于互动间隔的时间感知**：如何基于真实时间差与最近互动间隔向角色注入自然的时间流逝感，而不退化为高成本的固定轮询调用。
-4. **`History` 与事件持久化**：角色实际感知事件的数据 schema、与原始事件及模型 `Session` 的关联映射、SQLite 持久化策略、撤回/修正语义及隐私可见范围过滤。
+4. **`History` 与事件持久化**：底层已落地 `EventEnvelope` 的追加式 SQLite 存储 `HistoryStore`；其与 `Runtime` / `Actor` 的接入方式、原始事件与角色感知事件及模型 `Session` 的关联映射、撤回/修正语义及隐私可见范围过滤仍待设计。
 5. **引用消息（`ReplySegment`）的有限递归展开**：如何通过历史存储或平台 API 获取被引用原消息、限制递归深度与字符预算，并防止循环引用或刷屏放大上下文。
 6. **多模态占位符及按需感知补全**：媒体段以占位符进入初筛后，触发观察的条件、感知摘要/详细理解的存储位置、同一资源在不同上下文下的复用与重新理解策略，以及历史图片的降级与回收。
 7. **`Concerns` 的长短期生命周期**：角色心中“惦记着的事”（短期跟进 vs 长期挂念）如何产生、更新、衰减、完成或失效，以及它与 `Focus`、日程和主动行为的边界。
