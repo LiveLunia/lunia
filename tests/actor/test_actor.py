@@ -1,6 +1,9 @@
 import asyncio
 import logging
+import sqlite3
+from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -11,6 +14,7 @@ from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import Poke, SendMessage
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
+from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.models import (
     EventEnvelope,
     ImageSegment,
@@ -20,6 +24,7 @@ from lunia.core.events.models import (
     PokePayload,
     TextSegment,
 )
+from lunia.core.history.store import HistoryStore
 from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
 from lunia.harness import ConvService, HarnessResult, SessionKey
 from lunia.harness.models import PromptInjection
@@ -56,7 +61,17 @@ RESULT = HarnessResult(LLMResponse(ANSWER, "offline", finish_reason="stop"), (AN
 
 
 @pytest.fixture
-def actor_stack() -> tuple[Actor, Mock, Mock, Mock, Mock]:
+def history(tmp_path: Path) -> Iterator[HistoryStore]:
+    store = HistoryStore(tmp_path / "history.db")
+    asyncio.run(store.start())
+    try:
+        yield store
+    finally:
+        asyncio.run(store.close())
+
+
+@pytest.fixture
+def actor_stack(history: HistoryStore) -> tuple[Actor, Mock, Mock, Mock, Mock]:
     harness = Mock(spec=ConvService)
     actions = Mock(spec=ActionRouter)
     user = Mock(spec=UserProvider)
@@ -66,6 +81,7 @@ def actor_stack() -> tuple[Actor, Mock, Mock, Mock, Mock]:
     conversation.get_conversation_name.return_value = "离线群"
     actor = Actor(
         IDENTITY,
+        history=history,
         chat_model="configured-chat",
         system_prompt=SYSTEM_PROMPT,
         private_allowlist=("2", "7"),
@@ -175,6 +191,10 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
         ),
         pytest.param(EventEnvelope(PRIVATE), id="missing-adapter"),
         pytest.param(
+            EventEnvelope(replace(GROUP, actor_id=GROUP.account_id), ADAPTER),
+            id="own-group-message",
+        ),
+        pytest.param(
             EventEnvelope(replace(PRIVATE, payload=MessagePayload("42", ())), ADAPTER),
             id="empty-message",
         ),
@@ -192,15 +212,57 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
 def test_actor_filters_before_starting_a_turn(
     actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
     envelope: EventEnvelope,
+    history: HistoryStore,
 ) -> None:
     actor, harness, actions, _, _ = actor_stack
     actor.start()
 
     asyncio.run(actor.handle(envelope))
 
+    event = envelope.event
+    if envelope.adapter_id:
+        event = replace(
+            event,
+            actor_name="小明",
+            conversation_name="离线群" if event.conversation_type == "group" else None,
+        )
+    assert asyncio.run(history.recent()) == [replace(envelope, event=event)]
     harness.chat.assert_not_awaited()
     actions.execute.assert_not_awaited()
     assert actor._state == ActorState(presence="online")
+
+
+def test_consumer_logs_duplicate_and_processes_next_message(
+    actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
+    history: HistoryStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    actor, harness, actions, _, _ = actor_stack
+    duplicate = EventEnvelope(PRIVATE, ADAPTER)
+    following = EventEnvelope(GROUP, ADAPTER)
+
+    async def scenario() -> None:
+        await history.append(duplicate)
+        consumer = AsyncConsumer(actor.handle)
+        consumer.start()
+        consumer.receive(duplicate)
+        consumer.receive(following)
+        await asyncio.wait_for(consumer.stop(), timeout=2)
+        assert await history.get(duplicate.event_id) == duplicate
+        assert await history.get(following.event_id) is not None
+
+    asyncio.run(scenario())
+    (failure,) = [
+        record
+        for record in caplog.records
+        if record.name == "lunia.core.events.consumer"
+        and record.levelno >= logging.ERROR
+    ]
+    assert failure.exc_info and isinstance(failure.exc_info[1], sqlite3.IntegrityError)
+    harness.chat.assert_awaited_once()
+    actions.execute.assert_awaited_once_with(
+        SendMessage(ADAPTER, "group", "10", "Pigeon 收到")
+    )
 
 
 @pytest.mark.parametrize("conversation", [PRIVATE, GROUP], ids=["private", "group"])

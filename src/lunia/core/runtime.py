@@ -1,5 +1,7 @@
 import asyncio
+import ntpath
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 from lunia.actor.actor import Actor, ActorIdentity
 from lunia.adapters.napcat.adapter import NapCatAdapter
@@ -10,6 +12,7 @@ from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
 from lunia.core.events.dispatcher import EventDispatcher
 from lunia.core.events.models import EventKind
+from lunia.core.history.store import HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.harness import ConvService, HarnessEngine, SessionStore
 from lunia.llm.manager import LLMManager
@@ -23,10 +26,32 @@ from lunia.tools.registry import ToolRegistry
 logger = get_logger(__name__)
 
 
+def _history_path(actor_id: str) -> Path:
+    if (
+        not isinstance(actor_id, str)
+        or not actor_id.strip()
+        or len(actor_id) > 255
+        or actor_id in (".", "..")
+        or ":" in actor_id
+        or "/" in actor_id
+        or "\\" in actor_id
+        or ntpath.isreserved(actor_id)
+    ):
+        raise ConfigError("actor.id 必须是合法的单级目录名")
+
+    root = Path("data/actors").resolve()
+    path = root / actor_id / "history.db"
+    if path.resolve() != path:
+        raise ConfigError("actor.id 对应的历史路径不能重定向到其他位置")
+    return path
+
+
 class Runtime:
     """进程内核心模块装配与运行生命周期编排器。"""
 
     def __init__(self, config: RuntimeConfig) -> None:
+        history_path = _history_path(config.actor.id)
+
         # 创建事件分发
         self.dispatcher = EventDispatcher()
         self.bus = EventBus(self.dispatcher)
@@ -76,12 +101,16 @@ class Runtime:
             max_turns=config.max_turns,
         )
 
+        # 创建角色历史存储
+        self.history = HistoryStore(history_path)
+
         # 创建 Actor
         self.actor = Actor(
             identity=ActorIdentity(
                 id=config.actor.id,
                 name=config.actor.name,
             ),
+            history=self.history,
             chat_model=config.actor.chat_model,
             system_prompt=config.actor.system_prompt,
             private_allowlist=config.actor.private_allowlist,
@@ -109,6 +138,7 @@ class Runtime:
     async def run(self) -> None:
         """启动运行时各组件，退出或异常时保证执行逆序清理。"""
         try:
+            await self.history.start()
             await self.bus.start()
 
             self.actor.start()
@@ -136,6 +166,7 @@ class Runtime:
             cleanup.push_async_callback(self.resources.close)
             cleanup.push_async_callback(self.llm.close)
             cleanup.push_async_callback(self.adapter.stop)
+            cleanup.push_async_callback(self.history.close)
             cleanup.callback(self.actor.stop)
             cleanup.push_async_callback(self.actor_consumer.stop)
             cleanup.push_async_callback(self.bus.stop)
@@ -146,10 +177,10 @@ async def main() -> None:
     """加载默认配置并启动 Runtime。"""
     try:
         config = load_config()
+        setup_logging()
+        runtime = Runtime(config)
     except ConfigError as exc:
         raise SystemExit(f"启动配置错误：{exc}") from None
-    setup_logging()
-    runtime = Runtime(config)
     await runtime.run()
 
 

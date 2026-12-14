@@ -1,13 +1,16 @@
 import asyncio
 import logging
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock
 
+import aiosqlite
 import pytest
 
 from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
-from lunia.config import ActorConfig, NapCatConfig, RuntimeConfig
+from lunia.config import ActorConfig, ConfigError, NapCatConfig, RuntimeConfig
 from lunia.core.events.models import (
     ConversationType,
     EventEnvelope,
@@ -15,6 +18,7 @@ from lunia.core.events.models import (
     MessagePayload,
     TextSegment,
 )
+from lunia.core.history.store import HistoryStore
 from lunia.core.runtime import Runtime
 from lunia.harness import SessionKey, Turn
 from lunia.llm import LLMRequest, LLMResponse, Message, ModelConfig, ProviderConfig
@@ -25,7 +29,8 @@ from lunia.resources.models import BytesSource
 
 
 @pytest.fixture
-def runtime_config() -> RuntimeConfig:
+def runtime_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RuntimeConfig:
+    monkeypatch.chdir(tmp_path)
     return RuntimeConfig(
         napcat=NapCatConfig("offline-napcat", "ws://primary.invalid", "test-token"),
         providers={
@@ -42,6 +47,40 @@ def runtime_config() -> RuntimeConfig:
             group_trigger="Pigeon",
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "actor_id",
+    [
+        "",
+        " ",
+        ".",
+        "..",
+        "../escape",
+        r"..\escape",
+        "a/b",
+        r"a\b",
+        "/absolute",
+        r"C:\absolute",
+        "C:relative",
+        r"\\server\share",
+        "NUL.txt",
+        "cOm1",
+        "bad:",
+        "bad?",
+        "bad\x00name",
+        "trailing.",
+        "trailing ",
+        pytest.param("a" * 256, id="too-long"),
+    ],
+)
+def test_runtime_rejects_unsafe_actor_directory(
+    runtime_config: RuntimeConfig, actor_id: str
+) -> None:
+    actor = replace(runtime_config.actor, id=actor_id)
+    with pytest.raises(ConfigError, match=r"actor\.id"):
+        Runtime(replace(runtime_config, actor=actor))
+    assert not Path("data").exists()
 
 
 @pytest.mark.parametrize(
@@ -97,6 +136,10 @@ def test_napcat_events_reach_runtime_consumers(
         api_calls: list[tuple[str, str, dict[str, object], float | None]] = []
         main_clients: list[NapCatClient] = []
         own_messages: list[EventEnvelope] = []
+        received: list[EventEnvelope] = []
+        runtime.dispatcher.subscribe("chat.message", received.append)
+        runtime.dispatcher.subscribe("chat.poke", received.append)
+        runtime.dispatcher.subscribe("chat.recall", received.append)
         messages_observed = asyncio.Event()
 
         def observe_message(envelope: EventEnvelope) -> None:
@@ -185,6 +228,27 @@ def test_napcat_events_reach_runtime_consumers(
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
         await asyncio.wait_for(runtime.run(), timeout=5)
+        assert [item.event.kind for item in received] == [
+            "chat.message",
+            "chat.poke",
+            "chat.recall",
+            "chat.message",
+            *(["chat.message"] * (1 + len(replies))),
+        ]
+        history = HistoryStore(Path("data/actors/offline-actor/history.db"))
+        await history.start()
+        try:
+            assert len(await history.recent()) == len(received)
+            for original in received:
+                saved = await history.get(original.event_id)
+                assert saved is not None
+                assert saved.created_at == original.created_at
+                assert saved.adapter_id == original.adapter_id
+                assert saved.event.kind == original.event.kind
+                assert saved.event.actor_name == "离线昵称"
+                assert saved.event.conversation_name == ("离线群" if is_group else None)
+        finally:
+            await history.close()
         with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
@@ -297,11 +361,19 @@ def test_runtime_releases_owned_resources(
     async def scenario() -> None:
         runtime = Runtime(runtime_config)
         assert runtime.actor._state == ActorState()
+        assert runtime.actor._history is runtime.history
+        path = Path("data/actors/offline-actor/history.db")
+        assert not path.exists()
+        connections: list[aiosqlite.Connection] = []
         resource = runtime.resources.register(BytesSource(b"offline"))
         consumer = runtime.actor_consumer
         workers: list[asyncio.Task[None]] = []
 
         async def inspect_startup() -> None:
+            assert path.is_file()
+            assert await runtime.history.recent() == []
+            assert runtime.history._db is not None
+            connections.append(runtime.history._db)
             assert runtime.actor._state == ActorState(presence="online")
             assert consumer._task is not None and not consumer._task.done()
             workers.append(consumer._task)
@@ -325,6 +397,11 @@ def test_runtime_releases_owned_resources(
             with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
                 await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
             assert runtime.actor._state == ActorState()
+            with pytest.raises(RuntimeError, match="not started"):
+                await runtime.history.recent()
+            (connection,) = connections
+            with pytest.raises(ValueError):
+                await connection.execute("SELECT 1")
             (worker,) = workers
             assert worker.done()
             assert consumer._task is None
@@ -354,6 +431,7 @@ def test_runtime_drains_replies_before_closing_connection(
         release_reply = asyncio.Event()
         steps: list[str] = []
         stop_bus = runtime.bus.stop
+        close_history = runtime.history.close
         close_llm = runtime.llm.close
         close_resources = runtime.resources.close
         image_data = b"pending image"
@@ -397,6 +475,11 @@ def test_runtime_drains_replies_before_closing_connection(
             if bus_close_fails:
                 raise RuntimeError("总线关闭失败")
 
+        async def finish_history() -> None:
+            assert runtime.actor_consumer._task is None
+            await close_history()
+            steps.append("History closed")
+
         async def finish_llm() -> None:
             await close_llm()
             steps.append("LLM closed")
@@ -410,6 +493,7 @@ def test_runtime_drains_replies_before_closing_connection(
         model = AsyncMock(side_effect=complete)
         monkeypatch.setattr(OpenAICompatibleClient, "complete", model)
         monkeypatch.setattr(runtime.bus, "stop", finish_bus)
+        monkeypatch.setattr(runtime.history, "close", finish_history)
         monkeypatch.setattr(runtime.llm, "close", finish_llm)
         monkeypatch.setattr(runtime.resources, "close", finish_resources)
         event = {
@@ -437,6 +521,7 @@ def test_runtime_drains_replies_before_closing_connection(
 
             assert steps == [
                 "reply sent",
+                "History closed",
                 "NapCat closed",
                 "LLM closed",
                 "resources closed",

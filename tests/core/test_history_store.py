@@ -89,6 +89,47 @@ def test_lifecycle_and_persistence(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_failed_initialization_closes_connection(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        path = tmp_path / "history.db"
+        path.write_bytes(b"not a SQLite database")
+        store = HistoryStore(path)
+        connection = aiosqlite.connect(path, isolation_level=None)
+        with patch.object(aiosqlite, "connect", return_value=connection):
+            with pytest.raises(sqlite3.DatabaseError):
+                await store.start()
+        with pytest.raises(ValueError):
+            await connection.execute("SELECT 1")
+        with pytest.raises(RuntimeError, match="not started"):
+            await store.recent()
+
+    asyncio.run(scenario())
+
+
+def test_get_requires_canonical_uuid7_event_id(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with _started(tmp_path / "events.db") as store:
+            envelope = _envelope(1_700_000_000_000)
+            await store.append(envelope)
+            uid = UUID(envelope.event_id.removeprefix("evt_"))
+            for invalid in (None, 123, uid, uid.bytes):
+                with pytest.raises(TypeError):
+                    await store.get(cast(str, invalid))
+            for invalid_id in (
+                uid.hex,
+                f"evt_{uid}",
+                f"evt_{uid.hex.upper()}",
+                f"msg_{uid.hex}",
+                envelope.event_id + "\n",
+                "evt_018bcfe5680040008000000000000000",
+                "evt_018bcfe5680070000000000000000000",
+            ):
+                with pytest.raises(ValueError):
+                    await store.get(invalid_id)
+
+    asyncio.run(scenario())
+
+
 def test_concurrent_start_opens_one_connection(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = HistoryStore(tmp_path / "events.db")

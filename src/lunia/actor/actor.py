@@ -10,6 +10,7 @@ from lunia.core.events.models import (
     PokeEvent,
     TextSegment,
 )
+from lunia.core.history.store import HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.formatters.actor import format_actor_event
 from lunia.harness.conversation import ConvService
@@ -38,6 +39,7 @@ class Actor:
         self,
         identity: ActorIdentity,
         *,
+        history: HistoryStore,
         harness: ConvService,
         actions: ActionRouter,
         chat_model: str,
@@ -59,6 +61,7 @@ class Actor:
         self._conversation_resolver = conversation_resolver
         self._harness = harness
         self._actions = actions
+        self._history = history
 
     def _build_injections(self) -> tuple[PromptInjection, ...]:
         """构造本次对话的提示词注入条目。"""
@@ -213,6 +216,8 @@ class Actor:
             user_resolver=self._user_resolver,
             conversation_resolver=self._conversation_resolver,
         )
+
+        await self._history.append(resolved)
 
         perception = format_actor_event(resolved.event)
 

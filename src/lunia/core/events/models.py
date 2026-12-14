@@ -158,6 +158,17 @@ type ChatEvent = MessageEvent | PokeEvent | RecallEvent
 type LuniaEvent = ChatEvent
 
 
+def parse_event_id(event_id: str) -> UUID:
+    if not isinstance(event_id, str):
+        raise TypeError("event_id must be a string")
+    if not re.fullmatch(r"evt_[0-9a-f]{32}", event_id):
+        raise ValueError("event_id must be evt_ followed by 32 lowercase hex digits")
+    uid = UUID(event_id.removeprefix("evt_"))
+    if uid.version != 7:
+        raise ValueError("Event ID must be a UUIDv7")
+    return uid
+
+
 @dataclass(frozen=True, slots=True)
 class EventEnvelope:
     event: LuniaEvent
@@ -166,16 +177,4 @@ class EventEnvelope:
     created_at: int = field(init=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.event_id, str):
-            raise TypeError("event_id must be a string")
-        if not re.fullmatch(r"evt_[0-9a-f]{32}", self.event_id):
-            raise ValueError(
-                "event_id must be evt_ followed by 32 lowercase hex digits"
-            )
-
-        uid = UUID(self.event_id.removeprefix("evt_"))
-
-        if uid.version != 7:
-            raise ValueError("Event ID must be a UUIDv7")
-
-        object.__setattr__(self, "created_at", uid.time)
+        object.__setattr__(self, "created_at", parse_event_id(self.event_id).time)

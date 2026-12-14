@@ -2,12 +2,11 @@
 
 import asyncio
 from pathlib import Path
-from uuid import UUID
 
 import aiosqlite
 
 from lunia.core.events.codec import decode_event, encode_event
-from lunia.core.events.models import EventEnvelope
+from lunia.core.events.models import EventEnvelope, parse_event_id
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -86,7 +85,7 @@ class HistoryStore:
         db = self._require_db()
 
         # 存为 16 字节 UUIDv7 BLOB，缩小索引体积并保持按字节有序。
-        event_id = UUID(envelope.event_id.removeprefix("evt_")).bytes
+        event_id = parse_event_id(envelope.event_id).bytes
 
         category = envelope.event.kind.split(".", 1)[0]
         data = encode_event(envelope)
@@ -111,7 +110,7 @@ class HistoryStore:
         """按 event_id 查询单条事件信封，不存在时返回 None；ID 非法时抛出 ValueError。"""
         db = self._require_db()
 
-        uid = UUID(event_id.removeprefix("evt_")).bytes
+        uid = parse_event_id(event_id).bytes
 
         async with db.execute(
             """
