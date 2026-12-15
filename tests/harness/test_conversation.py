@@ -56,6 +56,35 @@ def text_response(message: Message) -> LLMResponse:
     return LLMResponse(message, "offline", finish_reason="stop")
 
 
+def test_generate_uses_only_supplied_context(
+    model: Mock, engine: HarnessEngine
+) -> None:
+    store = Mock(spec_set=SessionStore)
+    harness = ConvService(engine, store)
+    context = Message("assistant", (TextPart("Prior reply"),))
+    messages = [context]
+    hint = Message("user", (TextPart("Continue"),))
+    reply = Message("assistant", (TextPart("Next"),))
+    response = text_response(reply)
+    model.complete.return_value = response
+
+    result = asyncio.run(
+        harness.generate(
+            messages,
+            model="other",
+            tools=(LOOKUP,),
+            injections=(PromptInjection("Continue", role="user", position=0),),
+        )
+    )
+
+    model.complete.assert_awaited_once_with(
+        LLMRequest("other", [context, hint], tools=(LOOKUP,))
+    )
+    assert result == HarnessResult(response, (reply,))
+    assert messages == [context]
+    assert store.mock_calls == []
+
+
 @pytest.mark.parametrize("inject_next_turn", [False, True])
 def test_chat_sends_ordered_injections_without_storing_them(
     model: Mock, engine: HarnessEngine, inject_next_turn: bool
@@ -67,7 +96,7 @@ def test_chat_sends_ordered_injections_without_storing_them(
         "system", (TextPart(f"{SYSTEM_PROMPT}\n\nAnswer concisely."),)
     )
     next_injections = (
-        (PromptInjection("Answer in Chinese."),) if inject_next_turn else ()
+        (PromptInjection("Answer in Chinese.", position=1),) if inject_next_turn else ()
     )
     next_system = (
         [Message("system", (TextPart("Answer in Chinese."),))]
@@ -101,7 +130,7 @@ def test_chat_sends_ordered_injections_without_storing_them(
         call(
             LLMRequest(
                 model="other",
-                messages=[*next_system, first_user, first_assistant, second_user],
+                messages=[first_user, first_assistant, *next_system, second_user],
             )
         ),
     ]
@@ -141,9 +170,8 @@ def test_chat_rejects_non_user_message_before_running_model(
     assert not session.lock.locked()
 
 
-@pytest.mark.parametrize("position", [0, 2])
-def test_chat_rejects_unsupported_injection_without_changing_history(
-    model: Mock, engine: HarnessEngine, position: int
+def test_chat_rejects_invalid_injection_without_changing_history(
+    model: Mock, engine: HarnessEngine
 ) -> None:
     store = SessionStore()
     session = store.get_or_create(KEY)
@@ -157,12 +185,12 @@ def test_chat_rejects_unsupported_injection_without_changing_history(
     harness = ConvService(engine, store)
     question = Message("user", (TextPart("Next question"),))
 
-    with pytest.raises(NotImplementedError, match="暂不支持深度注入"):
+    with pytest.raises(ValueError, match="Invalid injection position"):
         asyncio.run(
             harness.chat(
                 KEY,
                 question,
-                injections=(*INJECTIONS, PromptInjection("Extra", position)),
+                injections=(*INJECTIONS, PromptInjection("Extra", position=-1)),
             )
         )
 

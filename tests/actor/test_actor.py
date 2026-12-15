@@ -138,7 +138,11 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
             key,
             Message("user", (TextPart(text),)),
             model="configured-chat",
-            injections=(PromptInjection(SYSTEM_PROMPT, "system"),),
+            injections=(
+                PromptInjection(
+                    SYSTEM_PROMPT, key="personality", role="system", position="start"
+                ),
+            ),
         )
         for key, text in (
             (private_key, "[QQ][私聊] 小明: [图片]"),

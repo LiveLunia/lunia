@@ -64,11 +64,13 @@ class Actor:
         self._history = history
 
     def _build_injections(self) -> tuple[PromptInjection, ...]:
-        """构造本次对话的提示词注入条目。"""
+        """构建当前角色的提示词注入条目"""
         return (
             PromptInjection(
                 content=self._system_prompt,
-                position="system",
+                key="personality",
+                role="system",
+                position="start",
             ),
         )
 
