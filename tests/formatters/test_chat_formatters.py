@@ -1,10 +1,13 @@
+from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from lunia.core.events.models import (
     ChatEvent,
     ConversationType,
+    EventEnvelope,
     ImageSegment,
     MessageEvent,
     MessagePayload,
@@ -16,7 +19,8 @@ from lunia.core.events.models import (
     ReplySegment,
     TextSegment,
 )
-from lunia.formatters.actor import format_actor_event
+from lunia.formatters.actor import format_actor_event, format_actor_events
+from lunia.formatters.models import PerceptionBlock
 from lunia.formatters.ui import format_chat_event
 
 MESSAGE = MessageEvent(
@@ -106,6 +110,8 @@ def test_poke_formats_actor_and_target_perspectives(
 
     assert_format(event, "[QQ][群聊 | 夜谈群]", content)
 
+    assert_behavior_block(event, content)
+
 
 @pytest.mark.parametrize(
     ("actor_id", "sender_id", "content"),
@@ -132,3 +138,135 @@ def test_recall_formats_the_operator_and_original_sender(
     )
 
     assert_format(event, "[QQ][群聊 | 夜谈群]", content)
+
+    assert_behavior_block(event, content)
+
+
+BASE_MS = int(datetime(2026, 1, 1, 15, 45, tzinfo=UTC).timestamp() * 1000)
+LOCATION = "[QQ][群聊 | 夜谈群]"
+HEADER = f"—— 2026-01-01 15:45 ——\n\n{LOCATION}\n\n"
+TEXT = replace(MESSAGE, payload=MessagePayload("42", (TextSegment("你好"),)))
+BODY = "(小明)群名片:\n  · 你好"
+
+
+def envelope(event: ChatEvent, offset_ms: int = 0, sequence: int = 0) -> EventEnvelope:
+    ms = BASE_MS + offset_ms
+    return EventEnvelope(event, "main", f"evt_{ms:012x}70008000{sequence:012x}")
+
+
+def assert_behavior_block(event: PokeEvent | RecallEvent, content: str) -> None:
+    message = replace(TEXT, actor_id=event.actor_id)
+    before = envelope(message)
+    behavior = envelope(event, 1)
+    after = envelope(message, 2)
+    first, middle, last = format_actor_events([before, behavior, after])
+    assert first.event_ids == (before.event_id,)
+    assert middle == PerceptionBlock(
+        content, (behavior.event_id,), event.actor_id == "1"
+    )
+    assert last.event_ids == (after.event_id,)
+    assert first.content == HEADER + last.content
+
+
+def test_empty_and_single_event() -> None:
+    assert format_actor_events([]) == []
+    item = envelope(TEXT)
+    assert format_actor_events((item,)) == [
+        PerceptionBlock(HEADER + BODY, (item.event_id,), False)
+    ]
+
+
+def test_multiline_messages_preserve_input_order_and_provenance() -> None:
+    multiline = replace(
+        TEXT, payload=MessagePayload("43", (TextSegment("第一行\n第二行\n\n末行"),))
+    )
+    own = replace(TEXT, actor_id="1")
+    events = [
+        envelope(multiline, sequence=2),
+        envelope(TEXT, sequence=1),
+        envelope(own, 1),
+        envelope(own, 2),
+        envelope(TEXT, 3),
+    ]
+    original = deepcopy(events)
+    ids = [item.event_id for item in events]
+    expected = [
+        PerceptionBlock(
+            HEADER + "(小明)群名片:\n  · 第一行\n    第二行\n    \n    末行\n  · 你好",
+            (ids[0], ids[1]),
+            False,
+        ),
+        PerceptionBlock("你:\n  · 你好\n  · 你好", (ids[2], ids[3]), True),
+        PerceptionBlock(BODY, (ids[4],), False),
+    ]
+    assert format_actor_events(events) == expected
+    assert format_actor_events(events) == expected
+    assert events == original
+
+
+@pytest.mark.parametrize(
+    ("first_id", "next_id"),
+    [("2", "3"), (None, None), ("", ""), ("  ", "  "), ("2", None)],
+)
+def test_display_name_alone_never_merges_speakers(
+    first_id: str | None, next_id: str | None
+) -> None:
+    first = envelope(replace(TEXT, actor_id=first_id))
+    second = envelope(replace(TEXT, actor_id=next_id), 1)
+    assert format_actor_events([first, second]) == [
+        PerceptionBlock(HEADER + BODY, (first.event_id,), False),
+        PerceptionBlock(BODY, (second.event_id,), False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("second", "location"),
+    [
+        (envelope(replace(TEXT, platform="web"), 1), "[Web][群聊 | 夜谈群]"),
+        (replace(envelope(TEXT, 1), adapter_id="other"), LOCATION),
+        (envelope(replace(TEXT, account_id="9"), 1), LOCATION),
+        (envelope(replace(TEXT, conversation_id="11"), 1), LOCATION),
+        (envelope(replace(TEXT, conversation_type="private"), 1), "[QQ][私聊]"),
+    ],
+)
+def test_location_change_repeats_header_even_when_names_match(
+    second: EventEnvelope, location: str
+) -> None:
+    first = envelope(TEXT)
+    assert format_actor_events([first, second]) == [
+        PerceptionBlock(HEADER + BODY, (first.event_id,), False),
+        PerceptionBlock(f"{location}\n\n{BODY}", (second.event_id,), False),
+    ]
+
+
+@pytest.mark.parametrize("gap_ms", [1_800_000, 1_800_001])
+def test_gap_is_measured_from_last_event_in_previous_block(gap_ms: int) -> None:
+    first = envelope(TEXT)
+    second = envelope(TEXT, 1_799_999)
+    third = envelope(TEXT, 1_800_000)
+    fourth = envelope(TEXT, 1_800_000 + gap_ms)
+    assert format_actor_events([first, second, third, fourth]) == [
+        PerceptionBlock(
+            HEADER + BODY + "\n  · 你好\n  · 你好",
+            (first.event_id, second.event_id, third.event_id),
+            False,
+        ),
+        PerceptionBlock("—— 16:45 ——\n\n" + BODY, (fourth.event_id,), False),
+    ]
+
+
+def test_midnight_uses_supplied_timezone_for_grouping_and_markers() -> None:
+    first = envelope(TEXT)
+    second = envelope(TEXT, 15 * 60_000)
+    events = [first, second]
+    assert format_actor_events(events) == [
+        PerceptionBlock(
+            HEADER + BODY + "\n  · 你好", (first.event_id, second.event_id), False
+        )
+    ]
+    assert format_actor_events(events, timezone=timezone(timedelta(hours=8))) == [
+        PerceptionBlock(
+            f"—— 2026-01-01 23:45 ——\n\n{LOCATION}\n\n{BODY}", (first.event_id,), False
+        ),
+        PerceptionBlock("—— 2026-01-02 00:00 ——\n\n" + BODY, (second.event_id,), False),
+    ]
