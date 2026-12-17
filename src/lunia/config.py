@@ -34,6 +34,7 @@ class ActorConfig:
     chat_model: str
     private_allowlist: tuple[str, ...]
     group_trigger: str
+    perception_prompt: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +210,11 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
             system_prompt=_text(actor.get("system_prompt"), "actor.system_prompt"),
             chat_model=chat_model,
             private_allowlist=qq_ids,
+            perception_prompt=_text(
+                actor["perception_prompt"], "actor.perception_prompt"
+            )
+            if "perception_prompt" in actor
+            else "",
             group_trigger=_text(
                 response.get("group_trigger"), "actor.response.group_trigger"
             ),

@@ -1,8 +1,9 @@
+import asyncio
 from collections.abc import Mapping
 from traceback import format_tb
 
 from lunia.core.actions.errors import ActionRejectedError
-from lunia.core.actions.models import Poke, SendMessage
+from lunia.core.actions.models import Poke, SendMessage, SendMessageResult
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import (
     EventEnvelope,
@@ -10,18 +11,18 @@ from lunia.core.events.models import (
     PokeEvent,
     TextSegment,
 )
-from lunia.core.history.store import HistoryStore
+from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.formatters.actor import format_actor_event
 from lunia.harness.conversation import ConvService
 from lunia.harness.models import PromptInjection
-from lunia.harness.session import SessionKey
-from lunia.llm.models import Message, TextPart, to_text
+from lunia.llm.models import to_text
 from lunia.logging import PERCEPTION_LOGGER_NAME, get_logger, opt_in_debug_enabled
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.event import resolve_event
 from lunia.resolvers.username import UserNameResolver
 
+from .context import Context
 from .state import ActorIdentity, ActorState, Focus
 
 logger = get_logger(__name__)
@@ -40,6 +41,8 @@ class Actor:
         identity: ActorIdentity,
         *,
         history: HistoryStore,
+        max_turns: int = 20,
+        perception_prompt: str = "",
         harness: ConvService,
         actions: ActionRouter,
         chat_model: str,
@@ -62,22 +65,30 @@ class Actor:
         self._harness = harness
         self._actions = actions
         self._history = history
+        self._max_turns = max_turns
+        self._contexts: dict[ConversationKey, Context] = {}
+        self._perception_prompt = perception_prompt
+        self._lock = asyncio.Lock()
 
     def _build_injections(self) -> tuple[PromptInjection, ...]:
         """构建当前角色的提示词注入条目"""
-        return (
+        injections = [
             PromptInjection(
                 content=self._system_prompt,
                 key="personality",
                 role="system",
                 position="start",
             ),
-        )
+        ]
+        if self._perception_prompt:
+            injections.append(
+                PromptInjection(self._perception_prompt, key="perception")
+            )
+        return tuple(injections)
 
     async def _chat(
         self,
         envelope: EventEnvelope,
-        perception: str,
     ) -> None:
         """围绕当前消息事件执行一轮对话，并将非空回复经 ActionRouter 发出。"""
         event = envelope.event
@@ -86,11 +97,7 @@ class Actor:
         if adapter_id is None:
             return
 
-        key = SessionKey(
-            adapter_id=adapter_id,
-            conversation_type=event.conversation_type,
-            conversation_id=event.conversation_id,
-        )
+        key = ConversationKey.of(envelope)
 
         # focus 跨轮保持，不在单次 LLM 请求结束后重置。
         self._state.activity = "chatting"
@@ -100,14 +107,11 @@ class Actor:
             conversation_id=event.conversation_id,
         )
 
-        message = Message(
-            role="user",
-            content=(TextPart(perception),),
-        )
-
-        result = await self._harness.chat(
-            key,
-            message,
+        if key not in self._contexts:
+            self._contexts[key] = Context(self._max_turns)
+        messages = await self._contexts[key].sync(self._history, key)
+        result = await self._harness.generate(
+            messages,
             model=self._chat_model,
             injections=self._build_injections(),
         )
@@ -118,7 +122,7 @@ class Actor:
             logger.debug("模型返回空白回复，跳过发送")
             return
 
-        await self._actions.execute(
+        sent = await self._actions.execute(
             SendMessage(
                 adapter_id=adapter_id,
                 conversation_type=event.conversation_type,
@@ -126,6 +130,10 @@ class Actor:
                 content=response,
             )
         )
+
+        # 同一信封也可能在邮箱后方排队，下一次生成前先确认这次经历。
+        if isinstance(sent, SendMessageResult) and sent.feedback is not None:
+            await self._perceive(sent.feedback)
 
     async def _reply_to_poke(self, envelope: EventEnvelope) -> None:
         """处理戳一戳事件并执行回戳"""
@@ -207,11 +215,20 @@ class Actor:
         self._state.activity = "idle"
         self._state.focus = None
 
-    async def handle(self, envelope: EventEnvelope) -> None:
-        """处理单条原始事件：完成感知补全、角色视角格式化与行为分发。
+    def _should_perceive(self, envelope: EventEnvelope) -> bool:
+        # 当前所有订阅的聊天事件都可感知，触发词和白名单只约束回应。
+        return True
 
-        感知正文用于展示；内部捕获执行异常，避免中断消费循环。
-        """
+    async def _perceive(self, envelope: EventEnvelope) -> EventEnvelope | None:
+        if not self._should_perceive(envelope):
+            return None
+        event = envelope.event
+        if isinstance(event, MessageEvent) and event.actor_id == event.account_id:
+            if await self._history.has_self_message(
+                ConversationKey.of(envelope), event.payload.message_id
+            ):
+                return None
+
         resolved = await resolve_event(
             envelope,
             providers_by_adapter=self._providers_by_adapter,
@@ -225,6 +242,16 @@ class Actor:
 
         perception_logger.info("%s", perception)
 
+        return resolved
+
+    async def handle(self, envelope: EventEnvelope) -> None:
+        # 与 Runtime 单邮箱一致，直接并发调用也不能交错更新角色状态和行为反馈。
+        async with self._lock:
+            resolved = await self._perceive(envelope)
+            if resolved is not None:
+                await self._respond(resolved)
+
+    async def _respond(self, resolved: EventEnvelope) -> None:
         should_respond = self._should_respond(resolved)
         logger.debug(
             "Actor 响应判断 event_type=%s should_respond=%s",
@@ -237,7 +264,7 @@ class Actor:
         try:
             match resolved.event:
                 case MessageEvent():
-                    await self._chat(resolved, perception)
+                    await self._chat(resolved)
 
                 case PokeEvent():
                     await self._reply_to_poke(resolved)

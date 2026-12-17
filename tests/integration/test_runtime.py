@@ -20,7 +20,7 @@ from lunia.core.events.models import (
 )
 from lunia.core.history.store import HistoryStore
 from lunia.core.runtime import Runtime
-from lunia.harness import SessionKey, Turn
+from lunia.harness import SessionKey
 from lunia.llm import LLMRequest, LLMResponse, Message, ModelConfig, ProviderConfig
 from lunia.llm.models import TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
@@ -42,6 +42,7 @@ def runtime_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RuntimeCo
             id="offline-actor",
             name="小鸽子",
             system_prompt="离线系统提示词",
+            perception_prompt="感知格式",
             chat_model="configured-chat",
             private_allowlist=("2", "7"),
             group_trigger="Pigeon",
@@ -252,10 +253,26 @@ def test_napcat_events_reach_runtime_consumers(
         with pytest.raises(RuntimeError, match="LLMManager 已关闭"):
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
-        system = Message(role="system", content=(TextPart("离线系统提示词"),))
-        first_user = Message("user", (TextPart(f"{prefix} 离线昵称: {text}"),))
-        first_turn = [] if empty_first_reply else [first_user, first_assistant]
-        second_user = Message("user", (TextPart(f"{prefix} 离线昵称: {follow_up}"),))
+        system = Message(
+            role="system", content=(TextPart("离线系统提示词\n\n感知格式"),)
+        )
+        first_request, second_request = [
+            call.kwargs["messages"] for call in complete.await_args_list
+        ]
+        assert second_request[: len(first_request)] == first_request
+        assert second_request[1] is first_request[1]
+        first_user = first_request[1]
+        assert first_user.role == "user"
+        assert first_user.content[0].text.endswith(f"{prefix}\n\n离线昵称:\n  · {text}")
+        first_turn = [first_user]
+        if not empty_first_reply:
+            first_turn.append(
+                Message("assistant", (TextPart(f"你:\n  · {first_reply}"),))
+            )
+        background = "" if is_group else "离线昵称戳了戳你\n\n"
+        second_user = Message(
+            "user", (TextPart(f"{background}离线昵称:\n  · {follow_up}"),)
+        )
         assert [call.kwargs for call in complete.await_args_list] == [
             {
                 "model": "offline-model",
@@ -276,9 +293,7 @@ def test_napcat_events_reach_runtime_consumers(
         ]
         conversation_id = "10" if is_group else "2"
         key = SessionKey("secondary", conversation_type, conversation_id)
-        assert runtime.session_store.get_or_create(key).turns == [
-            Turn((second_user, second_assistant)),
-        ]
+        assert runtime.session_store.get_or_create(key).turns == []
         assert len(own_messages) == len(replies)
         for reply, envelope in zip(replies, own_messages, strict=True):
             assert envelope.adapter_id == "secondary"
@@ -345,10 +360,11 @@ def test_napcat_events_reach_runtime_consumers(
     ] == []
     assert messages == [
         f"{prefix} 离线昵称: {text}",
+        *([] if empty_first_reply else [f"{prefix} 你: {first_reply}"]),
         f"{prefix} 离线昵称戳了戳你",
         f"{prefix} 离线昵称撤回了一条消息",
         f"{prefix} 离线昵称: {follow_up}",
-        *(f"{prefix} 你: {reply}" for reply in ("Lunia 已发送", *replies)),
+        *(f"{prefix} 你: {reply}" for reply in (second_reply, "Lunia 已发送")),
     ]
 
 

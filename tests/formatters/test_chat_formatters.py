@@ -245,6 +245,9 @@ def test_gap_is_measured_from_last_event_in_previous_block(gap_ms: int) -> None:
     second = envelope(TEXT, 1_799_999)
     third = envelope(TEXT, 1_800_000)
     fourth = envelope(TEXT, 1_800_000 + gap_ms)
+    assert format_actor_events([fourth], previous=third) == [
+        PerceptionBlock("—— 16:45 ——\n\n" + BODY, (fourth.event_id,), False),
+    ]
     assert format_actor_events([first, second, third, fourth]) == [
         PerceptionBlock(
             HEADER + BODY + "\n  · 你好\n  · 你好",

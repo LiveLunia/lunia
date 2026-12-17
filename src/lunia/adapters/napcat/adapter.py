@@ -91,14 +91,11 @@ class NapCatAdapter:
         conversation_id: str,
         content: str,
         message_id: str,
-    ) -> None:
+    ) -> EventEnvelope | None:
         """将本 Adapter 成功发出的消息合成为自身 MessageEvent 回流至 EventBus。
 
         不依赖平台 message_sent 上报，确保上层统一感知自身发送的消息。
         """
-        if not self._accepting_events:
-            return
-
         if not self._account_id:
             logger.warning("自身发送事件创建失败：账号 ID 尚未获取")
             return
@@ -126,7 +123,9 @@ class NapCatAdapter:
             event=event,
         )
 
-        _ = self._bus.publish(envelope)
+        if self._accepting_events:
+            self._bus.publish(envelope)
+        return envelope
 
     async def start(self) -> None:
         if self._task is not None:

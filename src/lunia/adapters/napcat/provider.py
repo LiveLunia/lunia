@@ -2,14 +2,14 @@ from collections.abc import Callable, Mapping
 
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import SendMessageResult
-from lunia.core.events.models import ConversationType
+from lunia.core.events.models import ConversationType, EventEnvelope
 from lunia.logging import get_logger
 
 from .api import NapCatAPI
 
 type MessageSentHandler = Callable[
     [ConversationType, str, str, str],
-    None,
+    EventEnvelope | None,
 ]
 
 
@@ -57,9 +57,10 @@ class NapCatMessageProvider:
         if not isinstance(message_id, str) or not message_id.strip():
             return SendMessageResult()
 
+        feedback = None
         if self._on_message_sent is not None:
             try:
-                self._on_message_sent(
+                feedback = self._on_message_sent(
                     conversation_type,
                     conversation_id,
                     content,
@@ -68,7 +69,7 @@ class NapCatMessageProvider:
             except Exception:
                 logger.warning("自身消息事件回流失败", exc_info=True)
 
-        return SendMessageResult(message_id)
+        return SendMessageResult(message_id, feedback)
 
     async def send_poke(
         self,

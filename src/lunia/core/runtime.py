@@ -111,6 +111,8 @@ class Runtime:
                 name=config.actor.name,
             ),
             history=self.history,
+            max_turns=config.max_turns,
+            perception_prompt=config.actor.perception_prompt,
             chat_model=config.actor.chat_model,
             system_prompt=config.actor.system_prompt,
             private_allowlist=config.actor.private_allowlist,

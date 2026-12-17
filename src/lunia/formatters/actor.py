@@ -196,9 +196,9 @@ def format_actor_events(
     envelopes: Sequence[EventEnvelope],
     *,
     timezone: tzinfo = UTC,
+    previous: EventEnvelope | None = None,
 ) -> list[PerceptionBlock]:
     blocks: list[PerceptionBlock] = []
-    previous: EventEnvelope | None = None
 
     for group in _group_events(envelopes, timezone):
         first = group[0]

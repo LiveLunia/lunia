@@ -27,7 +27,7 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 
 > 可编辑源文件：[architecture.excalidraw](assets/architecture.excalidraw) · 导出图片：[architecture.svg](assets/architecture.svg)
 
-当前 `Runtime` 由最小 YAML 配置（`config.py`）驱动装配：单个 `NapCatAdapter` 实例（按配置 `napcat.adapter_id` 命名）、事件总线与分发器、带 TTL/LRU 的名称缓存与共享 Resolver、`ResourceStore`、`ActionRouter`、`LLMManager`、`ToolRegistry` / `ToolExecutor`、Harness 会话组件、`Actor` 以及三路异步消费者。模块职责划分如下：
+当前 `Runtime` 由最小 YAML 配置（`config.py`）驱动装配：单个 `NapCatAdapter` 实例（按配置 `napcat.adapter_id` 命名）、事件总线与分发器、带 TTL/LRU 的名称缓存与共享 Resolver、`ResourceStore`、`ActionRouter`、`LLMManager`、`ToolRegistry` / `ToolExecutor`、Harness 会话组件、`Actor` 以及Actor 异步消费者。模块职责划分如下：
 
 | 模块组 | 主要职责 |
 | --- | --- |
@@ -35,11 +35,11 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 | `actor/` | R2 最小角色主体层：`state.py` 定义 `ActorIdentity`、`ActorState`、`Presence`、`Activity`、`Focus`；`actor.py` 实现 `Actor`，正式接管 `Runtime` 聊天响应，统筹全事件感知补全、角色视角格式化、最小回复过滤、提示词注入与出站行动。 |
 | `adapters/napcat/` | 维护 WebSocket 连接（Bearer 鉴权、重连、`echo` 请求匹配）、将受支持 OneBot 上报（`message`、`message_sent`、戳一戳、撤回）解析为不可变 `ChatEvent`、按 6 个分类提供 108 个 `NapCatAPI` 方法；通过 `NapCatMessageProvider` / `NapCatUserProvider` / `NapCatConversationProvider` 暴露能力，并在消息发送成功后通过 `_on_message_sent` 将自身消息合成为 `MessageEvent` 回流至 `EventBus`。 |
 | `core/events/` | 定义不可变聊天事件与 `EventEnvelope`，提供有界 FIFO 事件总线 `EventBus`、按 `event.kind` 同步派发的 `EventDispatcher`，以及各自带独立邮箱串行执行的 `AsyncConsumer`。 |
-| `core/history/` | 提供基于 SQLite（WAL）的追加式事件存储 `HistoryStore`，持久化 `EventEnvelope` 并支持按时间顺序查询最近事件（当前为独立模块，尚未接入 `Runtime` 与 `Actor`）。 |
+| `core/history/` | `HistoryStore` 以 SQLite（WAL）追加保存角色感知的事件信封。全局近期查询按创建时间排序，会话增量查询按入库顺序读取。 |
 | `core/actions/`、`core/providers.py` | 定义 `AdapterProviders`（`message` / `user` / `conversation`）能力集合与 `SendMessage` / `Poke` 行动模型；`ActionRouter` 按 `adapter_id` 定位实例能力，`ActionExecutor` 分发执行；错误类型定义在 `core/actions/errors.py`。 |
 | `resolvers/`、`core/cache.py` | `core/cache.py` 提供基于单调时钟的 TTL + LRU 有界内存缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024）；`resolvers/event.py` 提供共享补全函数 `resolve_event()`，协同 `UserNameResolver` 与 `ConversationResolver` 返回补全后的 `EventEnvelope` 副本，不修改原始事件。 |
 | `formatters/` | 纯字符串呈现层，无资源读取、网络查询或模型调用：`ui.py` 维护 `PLATFORM_NAMES`、位置/昵称/消息段格式化及带 `<-` 标记的观测格式 `format_chat_event()`；`actor.py` 复用基础规则提供无方向标记、面向角色视角（`你` / `自己`）的 `format_actor_event()`。 |
-| `harness/` | 会话执行与工程并发层：`SessionStore` 按 `SessionKey` 隔离进程内 `Session` 与 `asyncio.Lock`；`models.py` 定义 `PromptPosition`、`PromptInjection`、`HarnessResult`、`Turn`；`HarnessEngine` 通过 `complete`/`stream` 双路径共享工具循环；`ConvService` 负责动态组装 `PromptInjection(system)`、整轮 `Turn` 原子提交与窗口裁剪。 |
+| `harness/` | 会话执行与工程并发层：`SessionStore` 按 `SessionKey` 隔离进程内 `Session` 与 `asyncio.Lock`；`models.py` 定义 `PromptPosition`、`PromptInjection`、`HarnessResult`、`Turn`；`HarnessEngine` 通过 `complete`/`stream` 双路径共享工具循环；`ConvService` 负责动态组装 `PromptInjection`、整轮 `Turn` 原子提交与窗口裁剪。 |
 | `llm/` | 统一消息、工具调用、请求/响应与 `StreamEvent` 数据模型；`config.py` 支持模型级默认生成参数（`temperature`、`max_tokens`、`reasoning_effort`）；`LLMManager` 按别名路由、合并生成参数（请求显式参数优先）并按 Provider 复用客户端；`OpenAICompatibleClient` 通过 `omit` 通用透传可选参数，支持多模态图片、`tool_calls` 配对与 SSE 流式；`StreamAggregator` 聚合并校验流增量。 |
 | `tools/` | `Tool` 绑定定义与异步 Handler；`ToolRegistry` 在注册期执行 Draft 2020-12 Schema 校验并深拷贝隔离；`ToolExecutor` 执行授权白名单、有限数值 JSON 解析、Schema 校验、超时隔离、脱敏回填与取消传播。 |
 | `resources/` | 多模态资源管理系统：`URLSource`、`FileSource`、`BytesSource` 与 `Resource` 模型；`ResourceStore` 提供轻量 `res_*` 登记、按需读取、单体积/条目数/内存/并发配额与流式 HTTP 防护。 |
@@ -54,19 +54,20 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 3. `EventBus` 按入队顺序交给 `EventDispatcher.dispatch()`，按 `envelope.event.kind` 同步调用各订阅者并隔离异常。
 4. `actor_consumer` 按邮箱顺序将聊天、戳一戳和撤回事件交给 `Actor.handle()`。Actor 补全感知、展示正文，并按事件类型执行回复或回戳。
 
-### 启动与 7 步逆序排空释放
+### 启动与逆序排空释放
 
 `Runtime.__init__` 依据 `RuntimeConfig` 装配核心组件，将同一份 `ResourceStore` 注入 `LLMManager`，并将 `providers_by_adapter` 共享给 `ActionRouter` 与 `Actor`。
 
-启动时依次拉起 `EventBus` → 调用 `actor.start()`（`presence` 置为 `"online"`）→ 启动 `actor_consumer` → 启动并运行 `NapCatAdapter`。退出或异常时，`_shutdown()` 通过 `AsyncExitStack` 按依赖逆序执行 7 步清理（任一步失败仍继续执行后续步骤）：
+启动时依次拉起 `HistoryStore` → `EventBus` → 调用 `actor.start()`（`presence` 置为 `"online"`）→ 启动 `actor_consumer` → 启动并运行 `NapCatAdapter`。退出或异常时，`_shutdown()` 通过 `AsyncExitStack` 按依赖逆序执行 8 步清理（任一步失败仍继续执行后续步骤）：
 
 1. `adapter.stop_accepting_events()`：停止向总线发布新上报，但保留 WebSocket 连接以继续接收在途 API 回包。
 2. `bus.stop()`：停止入队并在超时内（默认 5 秒）排空事件总线。
 3. `actor_consumer.stop()`：等待 Actor 邮箱及在途 LLM 回复处理并发送完毕。
 4. `actor.stop()`：在途对话结束后将 `ActorState` 重置为 `presence="offline"`、`activity="idle"`、`focus=None`。
-5. `adapter.stop()`：取消接收任务并关闭 NapCat WebSocket 连接。
-6. `llm.close()`：关闭 `LLMManager` 中的全部 `AsyncOpenAI` 客户端。
-7. `resources.close()`：清空已登记资源、归零内存配额并关闭 `httpx.AsyncClient`。
+5. `history.close()`：关闭历史库。
+6. `adapter.stop()`：取消接收任务并关闭 NapCat WebSocket 连接。
+7. `llm.close()`：关闭 `LLMManager` 中的全部 `AsyncOpenAI` 客户端。
+8. `resources.close()`：清空已登记资源、归零内存配额并关闭 `httpx.AsyncClient`。
 
 > `actor.stop()` 排在 `actor_consumer.stop()` 之后，确保在途模型请求执行期间 `ActorState` 仍准确反映 `chatting` 与当前 `Focus`；`resources.close()` 排在最后，确保排空期间在途请求仍可读取已登记资源。
 
@@ -84,11 +85,13 @@ R2 阶段引入最小 `Actor`（`src/lunia/actor/actor.py`、`state.py`），负
   - `Actor` 订阅 `chat.message`、`chat.poke`、`chat.recall` 全量事件。
   - `_should_respond()` 首先通过 `event.actor_id == event.account_id` 识别并跳过自身行为（包含 `message_sent` 上报及 `_on_message_sent` 内部回流），防止自激回复；随后校验来源 `adapter_id`、私聊白名单 `private_allowlist`（保留图片等非文本段、跳过全空白消息）与群聊关键词 `group_trigger`（对拼接的 `TextSegment` 做忽略大小写子串匹配）。
 - **提示词持有与行动链路**：
-  - `Actor` 持有配置中的 `system_prompt`，通过 `_build_injections()` 生成 `(PromptInjection(content=self._system_prompt, position="system"),)`。
-  - 仅在 `MessageEvent` 通过过滤后进入 `_chat()`：更新 `activity` 与 `focus`，将角色视角感知字符串包装为 `role="user"` 消息交给 `ConvService.chat()`，再把非空文本回复经 `ActionRouter.execute(SendMessage(...))` 发回来源实例。
+  - `_should_perceive()` 当前接受全部订阅事件。`resolve_event()` 补全后沿用原 `event_id` 写入 History，再由 `_should_respond()` 决定是否行动。
+  - `_chat()` 更新活动与焦点，按 Adapter、账号、会话类型和会话 ID 取得 `Context`。人格与感知协议分别通过 `PromptInjection` 注入 `ConvService.generate()`，回复正文经 `ActionRouter` 发送。
   - `ActionRejectedError` 与其他未预期异常在 `Actor.handle()` 内捕获并记录日志，确保单条事件故障不中断消费循环。
-- **未触发模型调用事件的现状**：
-  - 自身事件、被过滤的消息、`PokeEvent` 与 `RecallEvent` 同样会走完 `resolve_event()` 和 `format_actor_event()`，正文由 `lunia.perception` 输出到终端；底层 `HistoryStore` 虽已实现，但尚未接入 `Actor` 主链路。
+- **增量上下文与反馈**：
+  - `Context` 首次从 History 倒序分页恢复近期轮次，此后只读取追加表中游标之后的事件。`rowid` 仅用于进程内同步，重启后重新定位。`format_actor_events()` 延续上一批末尾的时间与环境，保留每块的 `event_ids`。同批连续外部感知合并为 `user`，连续自身行为合并为 `assistant`，跨请求保留已提交消息。
+  - 连续外部经历及其后的连续自身行为构成一轮。保留最近 `max_turns` 个完成轮次和未回应的尾部。裁剪后只补全新窗口首条的时间和环境。
+  - NapCat 返回有效消息 ID 时，发送结果和总线共享同一自身事件。Actor 在处理下一条来信前记录反馈，按会话和平台消息 ID 去重。自身行为在下一次同步时进入 Context。模型生成结果、工具中间消息和提示词不入史。
 
 ### Resolver、Formatter 与 Actor 的分离关系
 
@@ -111,14 +114,14 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 > 可编辑源文件：[llm-harness-architecture.excalidraw](assets/llm-harness-architecture.excalidraw) · 导出图片：[llm-harness-architecture.svg](assets/llm-harness-architecture.svg)
 
-数据层级保持清晰的包含关系：**`Session` ⊃ 多个 `Turn` ⊃ 单次用户输入与多个 `Step` 产生的消息**。
+保留给 `chat()` 的会话层级为：**`Session` ⊃ 多个 `Turn` ⊃ 单次用户输入与多个 `Step` 产生的消息**。
 
 - **`SessionStore` / `Session` / `Turn`（`src/lunia/harness/session.py`、`models.py`）**：
   - `SessionKey(adapter_id, conversation_type, conversation_id)` 隔离进程内会话历史与 `asyncio.Lock`（同会话串行、跨会话并发）。这属于**工程级并发隔离**，独立于上层 Actor 的角色行为调度。
   - `Turn` 作为最小原子提交与裁剪单位，完整打包单次 `user` 输入及其触发的全部 `assistant` / `tool` 消息，避免裁剪切断工具调用配对。
 - **`PromptInjection` 与 `ConvService`（`src/lunia/harness/models.py`、`conversation.py`）**：
   - `ConvService.__init__(engine, store, max_turns=20)` 不再固定持有 `system_prompt`。提示词内容与注入策略由调用方（如 `Actor`）持有，每次调用 `chat(key, message, model="chat", tools=(), *, injections=(), stream=False, on_event=None)` 显式传入 `injections: tuple[PromptInjection, ...]`。
-  - `PromptPosition = Literal["system"] | int`。当前 `ConvService.chat()` 支持 `position="system"`：按传入顺序以 `"\n\n"` 拼接为单条动态 `role="system"` 消息置于请求头部（不写入 `Session.turns`）；遇到非 `"system"` 的整数深度位置，会在模型调用前抛出 `NotImplementedError("暂不支持深度注入")` 且不污染历史。
+  - `generate()` 和 `chat()` 共享请求级注入。`position="start"` 表示开头，非负整数按距末尾的消息数定位。相同位置和角色的内容合并，注入不能拆开工具调用与结果。
   - 入口同时校验 `message.role == "user"`；仅在引擎正常返回 `HarnessResult` 后一次性提交完整 `Turn` 并按 `max_turns` 整轮裁剪，异常或取消自动释放锁并保持既有历史完整（但不回滚已执行工具的外部副作用）。
 - **`HarnessEngine` 与 `Tools`（`src/lunia/harness/engine.py`、`src/lunia/tools/`）**：
   - 无状态单轮循环引擎，通过 `_invoke()` 使 `complete` 与 `stream` 共享同一套工具循环、终态校验（`stop` / `tool_calls`）与跨步 `Usage` 累计（任一步缺失则整体降级为 `None`；默认 `max_steps=8`，达上限时跳过该批工具直接报 `RuntimeError`）。
@@ -145,7 +148,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 容量与并发控制：默认 `max_size=10 MiB`、`max_resources=4096`、`max_memory=32 MiB`、`max_concurrent_reads=4`；`close()` 清空索引与配额，并通过 `asyncio.shield` 幂等关闭底层 `httpx.AsyncClient`。
 
-> 说明：虽然 `ResourceStore` 与 OpenAI 协议的图片链路已通过 `vision_chat.py` 实机联调，但 R2 阶段的 `Actor` 当前只把 `format_actor_event()` 生成的纯字符串感知文本（含 `[图片]` 占位）送入 `ConvService`，多模态按需观察链路尚未接入 `Actor`。
+> Actor 目前只发送感知块的文本内容，图片等媒体以占位符呈现。
 
 ## 正式架构决策（已确认方向）
 
@@ -159,7 +162,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 | D-04 | **会话演进路径** | 角色交互能力按 **单会话 → 同平台多会话 → 跨平台** 逐步演进，先夯实单会话闭环与感知/历史契约，再逐级引入跨会话与跨端协调。 |
 | D-05 | **Actor 自行协调感知补全** | `Actor` 接收原始不可变 `EventEnvelope`，自行调用 Resolver（如 `resolve_event()`）完成感知补全，保持原始事件与补全后的感知事件分离。 |
 | D-06 | **Formatter 纯字符串边界** | `Formatter`（含 `formatters/actor.py` 与 `formatters/ui.py`）是确定、无副作用的纯字符串呈现层，**不负责资源读取、网络查询或模型调用**。 |
-| D-07 | **History 的独立语义** | 未来的 `History` 记录**角色实际感知的事件**，明确区别于平台原始 `EventEnvelope` 与底层模型的 `Session.turns`。 |
+| D-07 | **History 的独立语义** | `History` 记录**角色实际感知的事件**，明确区别于平台原始 `EventEnvelope` 与底层模型的 `Session.turns`。 |
 | D-08 | **多模态资源按需观察** | 多模态资源不强制在入站即全量解码或喂给主模型，而是采用占位符进入感知、按需触发观察；感知结果可以缓存复用，也可以在需要时重新理解。 |
 | D-09 | **提示词与组装职责切分** | `Actor` 负责提示词内容与注入策略（构造 `PromptInjection`），`Harness`（`ConvService` / `HarnessEngine`）负责按声明组装消息列表并执行模型请求。 |
 | D-10 | **Focus 生命周期语义** | `Focus` 表示角色注意力指向，支持聚焦、扩散与收回，**不与单次 LLM 请求生命周期绑定**，不会在单次回复完成后机械清空。 |
@@ -177,9 +180,9 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 | 最小 `Actor` 与基础状态 | **已实现（R2）** | `actor/actor.py` 与 `actor/state.py` 提供 `ActorIdentity`、`ActorState`（`Presence` / `Activity` / `Focus`）、全事件接收与自身行为识别（含 `_on_message_sent` 回流）。 |
 | 共享感知补全与 TTL/LRU 缓存 | **已实现（R2）** | `resolvers/event.py`（`resolve_event`）供 `Actor` 使用；新增 `ConversationProvider` / `NapCatConversationProvider`；`UserNameCache` 与 `ConversationCache` 具备 TTL 过期与 LRU 淘汰（仅驻留内存，无持久化）。 |
 | 纯字符串 Actor / UI Formatter | **已实现（R2）** | `formatters/actor.py` 与 `formatters/ui.py` 实现 `PLATFORM_NAMES`、位置前缀、角色视角（`你` / `自己`）与媒体/引用占位符。 |
-| `PromptInjection`（`system` 位置） | **已实现（R2）** | `Actor` 持有 `system_prompt` 并传入 `PromptInjection(position="system")`；`ConvService` 动态拼装头部 `system` 消息；整数深度注入抛出 `NotImplementedError`。 |
+| `PromptInjection` | **已实现** | 支持按位置和角色注入，Actor 在请求开头注入人格与感知协议。 |
 | Harness 工具循环、Streaming 与多模态图片协议 | **已实现（已联调）** | `ConvService`、`HarnessEngine`、`ToolRegistry` / `ToolExecutor`、`StreamAggregator` 与 `ResourceStore` 均通过离线测试与真实 API 联调；但 `Actor` 聊天主链路当前默认传空工具且只发送纯文本感知。 |
-| `HistoryStore` 与角色 `History` | **部分实现** | `core/history/store.py` 已实现基于 SQLite（WAL）的追加式 `HistoryStore`（支持 `EventEnvelope` 持久化与按时间序查询最近事件），但尚未接入 `Runtime` 与 `Actor`；完整角色 `History` 链路以及 `SessionStore`、`ResourceStore` 与名称缓存持久化仍未实现。 |
+| `HistoryStore` 与角色 `History` | **已实现** | Actor 持久化已感知事件，按会话增量组装和恢复 Context。 |
 | 深度注入、多模态按需感知、引用展开、时间感知 | **计划中（未实现）** | 均处于设计或待实现阶段，未进入生产代码。 |
 | 完整注意力/行为调度、主动取消与多平台演进 | **计划中（未实现）** | 当前仅支持被动取消传播（`aclosing`）与单会话最小过滤。 |
 | `Concerns` / `Decision` / `XMLite` / `Capability` / `Memory` / 游戏 | **研究中候选（未实现）** | 属于探索性研究方向，均未定型，不作为当前已承诺接口。 |
@@ -188,15 +191,15 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 ### 当前已知限制与技术债
 
-1. **未触发模型调用的事件尚未入史**：`Actor.handle()` 虽然对所有事件都执行了补全与格式化，但未触发 `_chat()` 的事件不会进入 `Session.turns`；底层 `HistoryStore` 虽已实现但尚未接入 `Runtime` 与 `Actor`，模型在后续对话中仍看不到之前被过滤的群聊背景、撤回或戳一戳事件。
-2. **多模态尚未接入 `Actor` 主链路**：`Actor._chat()` 当前仅将 `format_actor_event()` 的纯字符串结果（图片显示为 `[图片]`）发送给 `ConvService`；`FilePart` 在协议层仍抛出 `NotImplementedError`。
+1. **上下文预算**：固定轮数无法限制单轮长度，尤其是长期没有回应的群聊。后续改用 Token 预算，超出时仍按完整轮次裁剪。
+2. **多模态尚未接入 `Actor` 主链路**：`Actor._chat()` 当前仅将 `format_actor_events()` 的文本结果（图片显示为 `[图片]`）发送给 `ConvService`；`FilePart` 在协议层仍抛出 `NotImplementedError`。
 3. **运行时入站串行消费**：尽管 `ConvService` 支持跨 `SessionKey` 并发，但 `Runtime` 将 `Actor.handle` 挂在单个 `actor_consumer` 邮箱上，目前跨会话事件仍按单邮箱顺序消费。
-4. **取消边界与送达确认**：当前仅支持被动取消传播与历史原子保护，尚无外部主动取消句柄或实时补话打断；已执行工具的外部副作用不会回滚，且 `ConvService` 提交 `Turn` 早于 `ActionRouter.execute(SendMessage)`，尚未区分“模型生成成功”与“平台送达确认”。
+4. **取消与反馈边界**：尚无主动取消或实时打断。已执行工具的外部副作用不会回滚。缺少有效消息 ID 时依赖平台自身事件上报。
 5. **资源访问安全边界与生命周期回收**：
    - `URLSource` 尚无 SSRF 防护（未拦截回环地址、内网 IP 段或非白名单域名），假定调用方仅传入可信 URL。
    - `FileSource` 尚无根目录白名单或路径穿越校验。
    - `ConvService` 按 `max_turns` 裁剪旧轮次时不会自动调用 `ResourceStore.remove()`；长驻运行需配合资源回收治理；同一本地 `FileSource` 在多轮窗口内目前每轮会重复读盘与 Base64 编码。
-6. **运行时状态尚未持久化**：除独立的 `HistoryStore`（尚未接入 `Runtime`）外，`ActorState`、`SessionStore`、`ResourceStore` 与 Resolver 缓存均仅驻留进程内存，重启后全部清空。
+6. **运行时状态尚未持久化**：除 `HistoryStore` 外，`ActorState`、`SessionStore`、`ResourceStore` 与 Resolver 缓存均仅驻留进程内存，重启后全部清空。
 
 ### 开放问题与后续研究清单
 
@@ -205,7 +208,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 1. **深度提示词注入语义及 Studio 兼容设计**：`PromptInjection.position: int` 的基准锚点（按消息条数还是按 Turn 计数、从尾部 0 还是 1 起算、遇到工具调用中间步如何定位）、同深度多条注入的稳定排序，以及与外部预设/Studio 生态的兼容映射方式。
 2. **`assistant` 等消息角色的注入与 Provider 兼容性**：若未来支持注入非 `system` 角色（如 `user` / `assistant` 预填或上下文提示），如何处理不同模型 Provider 对尾部 `assistant` 消息、连续同角色消息、原生思考字段（如 `reasoning_content` / `thoughtSignature`）及严格工具配对的协议约束。
 3. **基于互动间隔的时间感知**：如何基于真实时间差与最近互动间隔向角色注入自然的时间流逝感，而不退化为高成本的固定轮询调用。
-4. **`History` 与事件持久化**：底层已落地 `EventEnvelope` 的追加式 SQLite 存储 `HistoryStore`；其与 `Runtime` / `Actor` 的接入方式、原始事件与角色感知事件及模型 `Session` 的关联映射、撤回/修正语义及隐私可见范围过滤仍待设计。
+4. **历史可见性**：撤回与修正对既有经历的影响、隐私可见范围仍待设计。
 5. **引用消息（`ReplySegment`）的有限递归展开**：如何通过历史存储或平台 API 获取被引用原消息、限制递归深度与字符预算，并防止循环引用或刷屏放大上下文。
 6. **多模态占位符及按需感知补全**：媒体段以占位符进入初筛后，触发观察的条件、感知摘要/详细理解的存储位置、同一资源在不同上下文下的复用与重新理解策略，以及历史图片的降级与回收。
 7. **`Concerns` 的长短期生命周期**：角色心中“惦记着的事”（短期跟进 vs 长期挂念）如何产生、更新、衰减、完成或失效，以及它与 `Focus`、日程和主动行为的边界。

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from lunia.actor.actor import Actor
+from lunia.actor.context import Context
 from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import Poke, SendMessage
@@ -24,9 +25,9 @@ from lunia.core.events.models import (
     PokePayload,
     TextSegment,
 )
-from lunia.core.history.store import HistoryStore
+from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
-from lunia.harness import ConvService, HarnessResult, SessionKey
+from lunia.harness import ConvService, HarnessResult
 from lunia.harness.models import PromptInjection
 from lunia.llm.models import LLMResponse, Message, TextPart
 from lunia.resolvers.conversation import ConversationResolver
@@ -76,7 +77,7 @@ def actor_stack(history: HistoryStore) -> tuple[Actor, Mock, Mock, Mock, Mock]:
     actions = Mock(spec=ActionRouter)
     user = Mock(spec=UserProvider)
     conversation = Mock(spec=ConversationProvider)
-    harness.chat.return_value = RESULT
+    harness.generate.return_value = RESULT
     user.get_user_name.return_value = ("小明", None)
     conversation.get_conversation_name.return_value = "离线群"
     actor = Actor(
@@ -105,16 +106,16 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
     assert actor._state == ActorState()
     actor.start()
     assert actor._state == ActorState(presence="online")
-    private_key = SessionKey(ADAPTER, "private", "7")
-    group_key = SessionKey(ADAPTER, "group", "10")
     private_state = ActorState("online", "chatting", Focus(ADAPTER, "private", "7"))
     group_state = ActorState("online", "chatting", Focus(ADAPTER, "group", "10"))
 
-    async def chat(key: SessionKey, *_args: object, **_kwargs: object) -> HarnessResult:
-        assert actor._state == (private_state if key == private_key else group_state)
+    async def generate(messages: list[Message], **_kwargs: object) -> HarnessResult:
+        assert actor._state == (
+            private_state if "[私聊]" in messages[0].content[0].text else group_state
+        )
         return RESULT
 
-    harness.chat.side_effect = chat
+    harness.generate.side_effect = generate
 
     async def scenario() -> None:
         image_only = replace(
@@ -133,22 +134,23 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
         assert actor._state == group_state
 
     asyncio.run(scenario())
-    assert harness.chat.await_args_list == [
-        call(
-            key,
-            Message("user", (TextPart(text),)),
+    assert harness.generate.await_count == 2
+    harness.chat.assert_not_awaited()
+    for request, text in zip(
+        harness.generate.await_args_list,
+        (
+            "[QQ][私聊]\n\n小明:\n  · [图片]",
+            "[QQ][群聊 | 离线群]\n\n小明:\n  ·  PiG[图片]eOn ",
+        ),
+        strict=True,
+    ):
+        (message,) = request.args[0]
+        assert message.role == "user"
+        assert message.content[0].text.endswith(text)
+        assert request.kwargs == dict(
             model="configured-chat",
-            injections=(
-                PromptInjection(
-                    SYSTEM_PROMPT, key="personality", role="system", position="start"
-                ),
-            ),
+            injections=(PromptInjection(SYSTEM_PROMPT, key="personality"),),
         )
-        for key, text in (
-            (private_key, "[QQ][私聊] 小明: [图片]"),
-            (group_key, "[QQ][群聊 | 离线群] 小明:  PiG[图片]eOn "),
-        )
-    ]
     assert actions.execute.await_args_list == [
         call(SendMessage(ADAPTER, "private", "7", "Pigeon 收到")),
         call(SendMessage(ADAPTER, "group", "10", "Pigeon 收到")),
@@ -231,7 +233,7 @@ def test_actor_filters_before_starting_a_turn(
             conversation_name="离线群" if event.conversation_type == "group" else None,
         )
     assert asyncio.run(history.recent()) == [replace(envelope, event=event)]
-    harness.chat.assert_not_awaited()
+    harness.generate.assert_not_awaited()
     actions.execute.assert_not_awaited()
     assert actor._state == ActorState(presence="online")
 
@@ -263,7 +265,7 @@ def test_consumer_logs_duplicate_and_processes_next_message(
         and record.levelno >= logging.ERROR
     ]
     assert failure.exc_info and isinstance(failure.exc_info[1], sqlite3.IntegrityError)
-    harness.chat.assert_awaited_once()
+    harness.generate.assert_awaited_once()
     actions.execute.assert_awaited_once_with(
         SendMessage(ADAPTER, "group", "10", "Pigeon 收到")
     )
@@ -349,7 +351,7 @@ def test_actor_logs_failures_and_handles_the_next_message(
     actor.start()
     private_detail = "上游响应中的私有正文"
     if failure == "model":
-        harness.chat.side_effect = [RuntimeError(private_detail), RESULT]
+        harness.generate.side_effect = [RuntimeError(private_detail), RESULT]
     elif failure == "rejected":
         actions.execute.side_effect = [ActionRejectedError(private_detail), None]
     else:
@@ -372,7 +374,7 @@ def test_actor_logs_failures_and_handles_the_next_message(
     assert record.getMessage().splitlines()[0] == expected_log
     assert bool(record.exc_info) is debug
     assert (private_detail in logging.Formatter().format(record)) is debug
-    assert harness.chat.await_count == 2
+    assert harness.generate.await_count == 2
     assert actions.execute.await_count == attempted_actions
     actions.execute.assert_awaited_with(
         SendMessage(ADAPTER, "group", "10", "Pigeon 收到")
@@ -380,3 +382,78 @@ def test_actor_logs_failures_and_handles_the_next_message(
     assert actor._state == ActorState(
         "online", "chatting", Focus(ADAPTER, "group", "10")
     )
+
+
+def test_context_trims_and_restores_complete_rounds(history: HistoryStore) -> None:
+    async def scenario() -> None:
+        context = Context(max_turns=1)
+        own = replace(GROUP, actor_id="1")
+        events = [
+            EventEnvelope(event, ADAPTER)
+            for event in (
+                GROUP,
+                own,
+                GROUP,
+                replace(GROUP, actor_id="3"),
+                own,
+                own,
+                *([GROUP] * 101),
+            )
+        ]
+        key = ConversationKey.of(events[0])
+        for event in events[:3]:
+            await history.append(event)
+        await context.sync(history, key)
+        for event in events[3:]:
+            await history.append(event)
+        messages = await context.sync(history, key)
+        assert [m.role for m in messages] == ["user", "user", "assistant", "user"]
+        assert messages[0].content[0].text.startswith("—— ")
+        await history.close()
+        await history.start()
+        restored = Context(max_turns=1)
+        recovered = await restored.sync(history, key)
+        assert [m.role for m in recovered] == ["user", "assistant", "user"]
+        for ctx in (context, restored):
+            await ctx.sync(history, key)
+            assert [
+                eid
+                for entry in ctx.entries
+                for block in entry.blocks
+                for eid in block.event_ids
+            ] == [e.event_id for e in events[2:]]
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_triggers_and_duplicate_feedback(actor_stack, history, monkeypatch):
+    actor, harness, actions, _, _ = actor_stack
+    background = replace(GROUP, payload=MessagePayload("5", (TextSegment("背景"),)))
+    ignored = EventEnvelope(background, ADAPTER)
+    monkeypatch.setattr(actor, "_should_perceive", lambda e: e is not ignored)
+    own = replace(
+        GROUP, actor_id="1", payload=MessagePayload("6", (TextSegment("真实发送"),))
+    )
+    actions.execute.side_effect = [RuntimeError("failed"), None, None]
+    harness.generate.side_effect = [RuntimeError("failed"), RESULT, RESULT, RESULT]
+
+    async def scenario():
+        await actor.handle(ignored)
+        await actor.handle(EventEnvelope(background, ADAPTER))
+        await asyncio.gather(
+            *(actor.handle(EventEnvelope(GROUP, ADAPTER)) for _ in range(3))
+        )
+        requests = [call.args[0] for call in harness.generate.await_args_list]
+        assert [len(r) for r in requests] == [1, 2, 3]
+        assert requests[0][0].content[0].text.count("背景") == 1
+        assert all(m.role == "user" for m in requests[-1])
+        assert len(await history.recent()) == 4
+        await actor.handle(EventEnvelope(own, ADAPTER))
+        await actor.handle(EventEnvelope(own, ADAPTER))
+        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        last = harness.generate.await_args.args[0]
+        assert [m.role for m in last] == ["user", "user", "user", "assistant", "user"]
+        assert last[-2].content[0].text == "你:\n  · 真实发送"
+        assert len(await history.recent()) == 6
+
+    asyncio.run(scenario())

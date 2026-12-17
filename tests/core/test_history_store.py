@@ -11,6 +11,7 @@ from uuid import UUID
 import aiosqlite
 import pytest
 
+from lunia.core.events.codec import encode_event
 from lunia.core.events.models import (
     EventEnvelope,
     JsonSegment,
@@ -18,7 +19,7 @@ from lunia.core.events.models import (
     MessagePayload,
     TextSegment,
 )
-from lunia.core.history.store import HistoryStore
+from lunia.core.history.store import ConversationKey, HistoryStore
 
 
 def _envelope(ms: int, sequence: int = 0) -> EventEnvelope:
@@ -236,5 +237,46 @@ def test_concurrent_reads_and_writes(tmp_path: Path) -> None:
             await asyncio.gather(*(round_trip(item) for item in reversed(events[1:])))
             assert await store.recent() == events[-100:]
             assert await store.recent(105) == events
+
+    asyncio.run(scenario())
+
+
+def test_legacy_conversation_cursor_tracks_insertion_order(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    original = _envelope(500)
+    key = ConversationKey.of(original)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            "CREATE TABLE events (event_id BLOB PRIMARY KEY NOT NULL, created_at INTEGER NOT NULL, category TEXT NOT NULL, data TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO events VALUES (?, ?, 'chat', ?)",
+            (
+                bytes.fromhex(original.event_id[4:]),
+                original.created_at,
+                encode_event(original),
+            ),
+        )
+        db.commit()
+
+    async def scenario() -> None:
+        async with _started(path) as history:
+            assert await history.get(original.event_id) == original
+            ((cursor, saved),) = await history.conversation(key)
+            assert saved == original
+            for field, value in (
+                ("account_id", "9"),
+                ("conversation_id", "11"),
+                ("conversation_type", "private"),
+            ):
+                await history.append(
+                    EventEnvelope(replace(original.event, **{field: value}), "main")
+                )
+            await history.append(EventEnvelope(original.event, "other"))
+            late = _envelope(100)
+            await history.append(late)
+            ((next_cursor, saved),) = await history.conversation(key, after=cursor)
+            assert saved == late
+            assert await history.conversation(key, after=next_cursor) == []
 
     asyncio.run(scenario())

@@ -1,6 +1,7 @@
 """基于 SQLite 的持久化事件历史存储。"""
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 
 import aiosqlite
@@ -8,7 +9,37 @@ import aiosqlite
 from lunia.core.events.codec import decode_event, encode_event
 from lunia.core.events.models import EventEnvelope, parse_event_id
 
-_SCHEMA = """
+
+@dataclass(frozen=True, slots=True)
+class ConversationKey:
+    adapter_id: str | None
+    account_id: str
+    conversation_type: str
+    conversation_id: str
+
+    @classmethod
+    def of(cls, envelope: EventEnvelope) -> ConversationKey:
+        event = envelope.event
+        return cls(
+            envelope.adapter_id,
+            event.account_id,
+            event.conversation_type,
+            event.conversation_id,
+        )
+
+
+# 表只追加，索引末尾隐含的 rowid 即进程内同步游标。旧库直接建立表达式索引。
+_SCOPE = """
+json_extract(data, '$.adapter_id'),
+json_extract(data, '$.event.account_id'),
+json_extract(data, '$.event.conversation_type'),
+json_extract(data, '$.event.conversation_id')
+"""
+_MATCH = f"({_SCOPE}) IS (?, ?, ?, ?)"
+_MESSAGE_ID = "json_extract(data, '$.event.payload.message_id')"
+_SELF = "json_extract(data, '$.event.actor_id') = json_extract(data, '$.event.account_id') AND json_extract(data, '$.event.kind') = 'chat.message'"
+
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS events (
     event_id BLOB PRIMARY KEY NOT NULL,
     created_at INTEGER NOT NULL,
@@ -21,6 +52,9 @@ ON events (created_at, event_id);
 
 CREATE INDEX IF NOT EXISTS idx_events_category_created_at
 ON events (category, created_at, event_id);
+
+CREATE INDEX IF NOT EXISTS idx_events_conversation ON events ({_SCOPE});
+CREATE INDEX IF NOT EXISTS idx_events_self_message ON events ({_SCOPE}, {_MESSAGE_ID}) WHERE {_SELF};
 """
 
 
@@ -105,6 +139,45 @@ class HistoryStore:
             ),
         ):
             pass
+
+    async def has_self_message(self, key: ConversationKey, message_id: str) -> bool:
+        async with self._require_db().execute(
+            f"SELECT 1 FROM events WHERE {_MATCH} AND {_SELF} AND {_MESSAGE_ID} = ? LIMIT 1",
+            (
+                key.adapter_id,
+                key.account_id,
+                key.conversation_type,
+                key.conversation_id,
+                message_id,
+            ),
+        ) as cursor:
+            return await cursor.fetchone() is not None
+
+    async def conversation(
+        self,
+        key: ConversationKey,
+        *,
+        after: int | None = None,
+        before: int | None = None,
+    ) -> list[tuple[int, EventEnvelope]]:
+        """首次按入库倒序分页，提供 after 时按入库正序返回全部增量。"""
+        params = (
+            key.adapter_id,
+            key.account_id,
+            key.conversation_type,
+            key.conversation_id,
+        )
+        sql = f"SELECT rowid, data FROM events WHERE {_MATCH}"
+        if after is not None:
+            sql += " AND rowid > ? ORDER BY rowid"
+            params += (after,)
+        else:
+            if before is not None:
+                sql += " AND rowid < ?"
+                params += (before,)
+            sql += " ORDER BY rowid DESC LIMIT 100"
+        async with self._require_db().execute(sql, params) as cursor:
+            return [(seq, decode_event(data)) for seq, data in await cursor.fetchall()]
 
     async def get(self, event_id: str) -> EventEnvelope | None:
         """按 event_id 查询单条事件信封，不存在时返回 None；ID 非法时抛出 ValueError。"""

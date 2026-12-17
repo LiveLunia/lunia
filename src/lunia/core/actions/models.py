@@ -1,7 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
-from lunia.core.events.models import ConversationType
+from lunia.core.events.models import ConversationType, EventEnvelope
 
 
 class Action(Protocol):
@@ -32,6 +32,7 @@ class SendMessageResult:
     """平台确认发送，可能同时返回消息标识。"""
 
     message_id: str | None = None
+    feedback: EventEnvelope | None = field(default=None, compare=False)
 
 
 type ActionResult = SendMessageResult | None
