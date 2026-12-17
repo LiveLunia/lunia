@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -12,7 +12,7 @@ from lunia.actor.actor import Actor
 from lunia.actor.context import Context
 from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.core.actions.errors import ActionRejectedError
-from lunia.core.actions.models import Poke, SendMessage
+from lunia.core.actions.models import Poke, SendMessage, SendMessageResult
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.consumer import AsyncConsumer
@@ -28,8 +28,8 @@ from lunia.core.events.models import (
 from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.providers import AdapterProviders, ConversationProvider, UserProvider
 from lunia.harness import ConvService, HarnessResult
-from lunia.harness.models import PromptInjection
-from lunia.llm.models import LLMResponse, Message, TextPart
+from lunia.harness.models import PromptInjection, StreamHandler
+from lunia.llm.models import LLMResponse, Message, StreamEnd, TextDelta, TextPart
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 
@@ -57,8 +57,26 @@ GROUP = replace(
         (TextSegment(" PiG"), ImageSegment(None, None), TextSegment("eOn ")),
     ),
 )
-ANSWER = Message("assistant", (TextPart("Pigeon 收到"),))
+REPLY = "<speech>Pigeon 收到</speech>"
+ANSWER = Message("assistant", (TextPart(REPLY),))
 RESULT = HarnessResult(LLMResponse(ANSWER, "offline", finish_reason="stop"), (ANSWER,))
+
+
+async def stream_reply(
+    _messages, *, on_event: StreamHandler, **kwargs
+) -> HarnessResult:
+    await on_event(TextDelta(REPLY))
+    await on_event(StreamEnd("offline", "stop"))
+    return RESULT
+
+
+def fail_first(harness: Mock, detail: str) -> None:
+    async def generate(*args, **kwargs):
+        if harness.generate.await_count == 1:
+            raise RuntimeError(detail)
+        return await stream_reply(*args, **kwargs)
+
+    harness.generate.side_effect = generate
 
 
 @pytest.fixture
@@ -77,7 +95,7 @@ def actor_stack(history: HistoryStore) -> tuple[Actor, Mock, Mock, Mock, Mock]:
     actions = Mock(spec=ActionRouter)
     user = Mock(spec=UserProvider)
     conversation = Mock(spec=ConversationProvider)
-    harness.generate.return_value = RESULT
+    harness.generate.side_effect = stream_reply
     user.get_user_name.return_value = ("小明", None)
     conversation.get_conversation_name.return_value = "离线群"
     actor = Actor(
@@ -85,10 +103,13 @@ def actor_stack(history: HistoryStore) -> tuple[Actor, Mock, Mock, Mock, Mock]:
         history=history,
         chat_model="configured-chat",
         system_prompt=SYSTEM_PROMPT,
+        xmlite_prompt="离线行为协议",
         private_allowlist=("2", "7"),
         group_trigger="Pigeon",
         providers_by_adapter={
-            ADAPTER: AdapterProviders(user=user, conversation=conversation)
+            ADAPTER: AdapterProviders(
+                message=Mock(), user=user, conversation=conversation
+            )
         },
         user_resolver=UserNameResolver(UserNameCache()),
         conversation_resolver=ConversationResolver(ConversationCache()),
@@ -109,11 +130,11 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
     private_state = ActorState("online", "chatting", Focus(ADAPTER, "private", "7"))
     group_state = ActorState("online", "chatting", Focus(ADAPTER, "group", "10"))
 
-    async def generate(messages: list[Message], **_kwargs: object) -> HarnessResult:
+    async def generate(messages: list[Message], **kwargs) -> HarnessResult:
         assert actor._state == (
             private_state if "[私聊]" in messages[0].content[0].text else group_state
         )
-        return RESULT
+        return await stream_reply(messages, **kwargs)
 
     harness.generate.side_effect = generate
 
@@ -147,9 +168,12 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
         (message,) = request.args[0]
         assert message.role == "user"
         assert message.content[0].text.endswith(text)
-        assert request.kwargs == dict(
-            model="configured-chat",
-            injections=(PromptInjection(SYSTEM_PROMPT, key="personality"),),
+        assert request.kwargs["model"] == "configured-chat"
+        assert request.kwargs["stream"] is True
+        assert callable(request.kwargs["on_event"])
+        assert request.kwargs["injections"] == (
+            PromptInjection(SYSTEM_PROMPT, key="personality"),
+            PromptInjection("离线行为协议", key="xmlite"),
         )
     assert actions.execute.await_args_list == [
         call(SendMessage(ADAPTER, "private", "7", "Pigeon 收到")),
@@ -288,8 +312,6 @@ def test_actor_only_replies_to_others_poking_its_account(
     should_reply: bool,
 ) -> None:
     actor, harness, actions, _, _ = actor_stack
-    execute = AsyncMock()
-    actions.attach_mock(execute, "execute")
     actor.start()
     event = PokeEvent(
         platform=conversation.platform,
@@ -306,18 +328,20 @@ def test_actor_only_replies_to_others_poking_its_account(
 
     asyncio.run(actor.handle(EventEnvelope(event, ADAPTER)))
 
-    assert harness.mock_calls == []
     if should_reply:
-        execute.assert_awaited_once_with(
-            Poke(
+        harness.generate.assert_awaited_once()
+        assert "小明戳了戳你" in harness.generate.await_args.args[0][0].content[0].text
+        actions.execute.assert_awaited_once_with(
+            SendMessage(
                 ADAPTER,
                 conversation.conversation_type,
                 conversation.conversation_id,
-                actor_id,
+                "Pigeon 收到",
             )
         )
     else:
-        execute.assert_not_awaited()
+        harness.generate.assert_not_awaited()
+        actions.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -351,7 +375,7 @@ def test_actor_logs_failures_and_handles_the_next_message(
     actor.start()
     private_detail = "上游响应中的私有正文"
     if failure == "model":
-        harness.generate.side_effect = [RuntimeError(private_detail), RESULT]
+        fail_first(harness, private_detail)
     elif failure == "rejected":
         actions.execute.side_effect = [ActionRejectedError(private_detail), None]
     else:
@@ -382,6 +406,214 @@ def test_actor_logs_failures_and_handles_the_next_message(
     assert actor._state == ActorState(
         "online", "chatting", Focus(ADAPTER, "group", "10")
     )
+
+
+def feedback(message_id: str, text: str) -> SendMessageResult:
+    event = replace(
+        PRIVATE,
+        actor_id=PRIVATE.account_id,
+        payload=MessagePayload(message_id, (TextSegment(text),)),
+    )
+    return SendMessageResult(message_id, EventEnvelope(event, ADAPTER))
+
+
+def test_streamed_speeches_record_only_confirmed_messages(actor_stack, history, caplog):
+    actor, harness, actions, _, _ = actor_stack
+    sent = [feedback("51", "第一条"), feedback("52", "第二条")]
+    actions.execute.side_effect = sent
+    caplog.set_level(logging.DEBUG, logger="lunia.actor.actor")
+
+    async def generate(messages, *, on_event, **kwargs):
+        if harness.generate.await_count == 1:
+            await on_event(TextDelta("游离<intent>测试意图</intent><spe"))
+            await on_event(TextDelta("ech>第一条</speech><speech>第二条</speech>"))
+            await on_event(TextDelta("<action>非法</action><speech>残缺"))
+        await on_event(StreamEnd("offline", "stop"))
+        return RESULT
+
+    harness.generate.side_effect = generate
+
+    async def scenario():
+        envelope = EventEnvelope(PRIVATE, ADAPTER)
+        await actor.handle(envelope)
+        for result in sent:
+            # 模拟邮箱稍后收到同一条自身消息，以新的信封 ID 回流。
+            await actor.handle(EventEnvelope(result.feedback.event, ADAPTER))
+        rows = await history.conversation(ConversationKey.of(envelope), after=0)
+        assert [e.event.payload for _, e in rows] == [
+            PRIVATE.payload,
+            *(r.feedback.event.payload for r in sent),
+        ]
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        context = harness.generate.await_args.args[0]
+        assert [m.role for m in context] == ["user", "assistant", "user"]
+        assert context[1].content[0].text == "你:\n  · 第一条\n  · 第二条"
+
+    asyncio.run(scenario())
+    assert actions.execute.await_args_list == [
+        call(SendMessage(ADAPTER, "private", "7", "第一条")),
+        call(SendMessage(ADAPTER, "private", "7", "第二条")),
+    ]
+    assert "测试意图" in caplog.text
+    assert "游离文本" in caplog.text and "非法标签" in caplog.text
+    assert caplog.text.count("未闭合标签") == 1
+
+
+@pytest.mark.parametrize("failure", ["send", "generate", "cancel"])
+def test_stream_interruption_preserves_confirmed_speech(
+    actor_stack, history, failure, caplog
+):
+    actor, harness, actions, _, _ = actor_stack
+    first = feedback("51", "已发送")
+    actions.execute.side_effect = [first, RuntimeError("发送失败"), None]
+
+    async def generate(messages, *, on_event, **kwargs):
+        await on_event(TextDelta("<speech>已发送</speech><speech>未完成"))
+        if failure == "send":
+            await on_event(TextDelta("</speech><speech>不应重试</speech>"))
+        elif failure == "generate":
+            raise RuntimeError("生成中断")
+        else:
+            raise asyncio.CancelledError
+
+    harness.generate.side_effect = generate
+
+    async def scenario():
+        envelope = EventEnvelope(PRIVATE, ADAPTER)
+        if failure == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await actor.handle(envelope)
+        else:
+            await actor.handle(envelope)
+        rows = await history.conversation(ConversationKey.of(envelope), after=0)
+        assert [e.event.payload for _, e in rows] == [
+            PRIVATE.payload,
+            first.feedback.event.payload,
+        ]
+        assert actions.execute.await_count == (2 if failure == "send" else 1)
+        if failure != "send":
+            assert "未闭合标签" in caplog.text
+        harness.generate.side_effect = stream_reply
+        actions.execute.side_effect = None
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        assert (
+            harness.generate.await_args.args[0][-2].content[0].text == "你:\n  · 已发送"
+        )
+        actions.execute.assert_awaited_with(
+            SendMessage(ADAPTER, "private", "7", "Pigeon 收到")
+        )
+
+    asyncio.run(scenario())
+
+
+def xmlite_reply(harness, raw):
+    async def generate(messages, *, on_event, **kwargs):
+        for char in raw:
+            await on_event(TextDelta(char))
+        await on_event(StreamEnd("offline", "stop"))
+        return RESULT
+
+    harness.generate.side_effect = generate
+
+
+@pytest.mark.parametrize("source", [PRIVATE, GROUP], ids=["private", "group"])
+def test_xmlite_poke_sequence(actor_stack, history, caplog, source):
+    actor, harness, actions, _, _ = actor_stack
+    source = replace(source, account_id="99", actor_name="Tlipoca", actor_alias="")
+    xmlite_reply(
+        harness,
+        "<speech>前</speech><poke/><poke>Tlipoca</poke>"
+        "<poke>tlipoca</poke><pokeself/><speech>后</speech>",
+    )
+    asyncio.run(actor.handle(EventEnvelope(source, ADAPTER)))
+    address = (ADAPTER, source.conversation_type, source.conversation_id)
+    expected = [call(SendMessage(*address, "前"))]
+    if source.conversation_type == "private":
+        expected.append(call(Poke(*address, "7")))
+    else:
+        assert "仅限私聊" in caplog.text
+    assert actions.execute.await_args_list == [
+        *expected,
+        call(Poke(*address, "7")),
+        call(Poke(*address, "99")),
+        call(SendMessage(*address, "后")),
+    ]
+    assert "未找到" in caplog.text
+    assert len(asyncio.run(history.recent())) == 1
+
+
+def test_unsupported_poke_does_not_block_speech(actor_stack, caplog):
+    actor, harness, actions, _, _ = actor_stack
+    xmlite_reply(harness, "<pokeself/><speech>继续</speech>")
+    channel = replace(GROUP, conversation_type="channel")
+    asyncio.run(actor.handle(EventEnvelope(channel, ADAPTER)))
+    actions.execute.assert_awaited_once_with(
+        SendMessage(ADAPTER, "channel", "10", "继续")
+    )
+    assert "不支持戳一戳" in caplog.text
+
+
+def test_poke_recent_display_name_in_current_conversation(actor_stack, history):
+    actor, harness, actions, _, _ = actor_stack
+    xmlite_reply(
+        harness, "<poke>(小明)群名片</poke><poke>群名片</poke><poke>别群</poke>"
+    )
+
+    async def run():
+        for user_id in ("8", "9"):
+            event = replace(
+                GROUP, actor_id=user_id, actor_name="小明", actor_alias="群名片"
+            )
+            await history.append(EventEnvelope(event, ADAPTER))
+        await history.append(
+            EventEnvelope(
+                replace(GROUP, conversation_id="11", actor_name="别群"), ADAPTER
+            )
+        )
+        for _ in range(100):
+            await history.append(
+                EventEnvelope(replace(GROUP, actor_name="其他人"), ADAPTER)
+            )
+        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+
+    asyncio.run(run())
+    actions.execute.assert_awaited_once_with(Poke(ADAPTER, "group", "10", "9"))
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_poke_history_only_from_self_notice(actor_stack, history, rejected):
+    actor, harness, actions, _, _ = actor_stack
+    xmlite_reply(harness, "<poke/>")
+    if rejected:
+        actions.execute.side_effect = ActionRejectedError("拒绝")
+    else:
+        actions.execute.return_value = None
+
+    async def run():
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        assert len(await history.recent()) == 1
+        if not rejected:
+            own = PokeEvent(
+                "qq",
+                "1",
+                "private",
+                "7",
+                None,
+                "1",
+                None,
+                None,
+                124,
+                PokePayload("7", None, None, "戳了戳", ""),
+            )
+            notice = EventEnvelope(own, ADAPTER)
+            await actor.handle(notice)
+            await actor.handle(notice)
+            assert len(await history.recent()) == 2
+            assert (await history.get(notice.event_id)).event.actor_id == "1"
+        harness.generate.assert_awaited_once()
+        actions.execute.assert_awaited_once_with(Poke(ADAPTER, "private", "7", "7"))
+
+    asyncio.run(run())
 
 
 def test_context_trims_and_restores_complete_rounds(history: HistoryStore) -> None:
@@ -435,7 +667,7 @@ def test_concurrent_triggers_and_duplicate_feedback(actor_stack, history, monkey
         GROUP, actor_id="1", payload=MessagePayload("6", (TextSegment("真实发送"),))
     )
     actions.execute.side_effect = [RuntimeError("failed"), None, None]
-    harness.generate.side_effect = [RuntimeError("failed"), RESULT, RESULT, RESULT]
+    fail_first(harness, "failed")
 
     async def scenario():
         await actor.handle(ignored)

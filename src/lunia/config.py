@@ -31,6 +31,7 @@ class ActorConfig:
     id: str
     name: str
     system_prompt: str
+    xmlite_prompt: str
     chat_model: str
     private_allowlist: tuple[str, ...]
     group_trigger: str
@@ -208,6 +209,7 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
             id=_text(actor.get("id"), "actor.id"),
             name=_text(actor.get("name"), "actor.name"),
             system_prompt=_text(actor.get("system_prompt"), "actor.system_prompt"),
+            xmlite_prompt=_text(actor.get("xmlite_prompt"), "actor.xmlite_prompt"),
             chat_model=chat_model,
             private_allowlist=qq_ids,
             perception_prompt=_text(

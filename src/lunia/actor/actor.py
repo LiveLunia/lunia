@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Mapping
 from traceback import format_tb
 
+from lunia import xmlite
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import Poke, SendMessage, SendMessageResult
 from lunia.core.actions.router import ActionRouter
@@ -9,14 +10,16 @@ from lunia.core.events.models import (
     EventEnvelope,
     MessageEvent,
     PokeEvent,
+    RecallEvent,
     TextSegment,
 )
 from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.formatters.actor import format_actor_event
+from lunia.formatters.ui import format_display_name
 from lunia.harness.conversation import ConvService
 from lunia.harness.models import PromptInjection
-from lunia.llm.models import to_text
+from lunia.llm.models import StreamEnd, StreamEvent, TextDelta
 from lunia.logging import PERCEPTION_LOGGER_NAME, get_logger, opt_in_debug_enabled
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.event import resolve_event
@@ -47,6 +50,7 @@ class Actor:
         actions: ActionRouter,
         chat_model: str,
         system_prompt: str,
+        xmlite_prompt: str,
         private_allowlist: tuple[str, ...],
         group_trigger: str,
         providers_by_adapter: Mapping[str, AdapterProviders],
@@ -56,6 +60,7 @@ class Actor:
         self._identity = identity
         self._state = ActorState()
         self._system_prompt = system_prompt
+        self._xmlite_prompt = xmlite_prompt
         self._chat_model = chat_model
         self._private_allowlist = frozenset(private_allowlist)
         self._group_trigger = group_trigger.casefold()
@@ -84,13 +89,14 @@ class Actor:
             injections.append(
                 PromptInjection(self._perception_prompt, key="perception")
             )
+        injections.append(PromptInjection(self._xmlite_prompt, key="xmlite"))
         return tuple(injections)
 
     async def _chat(
         self,
         envelope: EventEnvelope,
     ) -> None:
-        """围绕当前消息事件执行一轮对话，并将非空回复经 ActionRouter 发出。"""
+        """按生成顺序处理完整的 XMLite 指令。"""
         event = envelope.event
         adapter_id = envelope.adapter_id
 
@@ -101,73 +107,124 @@ class Actor:
 
         # focus 跨轮保持，不在单次 LLM 请求结束后重置。
         self._state.activity = "chatting"
-        self._state.focus = Focus(
+        focus = Focus(
             adapter_id=adapter_id,
             conversation_type=event.conversation_type,
             conversation_id=event.conversation_id,
         )
+        self._state.focus = focus
 
         if key not in self._contexts:
             self._contexts[key] = Context(self._max_turns)
         messages = await self._contexts[key].sync(self._history, key)
-        result = await self._harness.generate(
-            messages,
-            model=self._chat_model,
-            injections=self._build_injections(),
-        )
+        parser = xmlite.XMLiteParser()
 
-        response = to_text(result.response.message)
+        def finish() -> None:
+            for issue in parser.finish():
+                logger.warning("XMLite 诊断：%s", issue.message)
 
-        if not response.strip():
-            logger.debug("模型返回空白回复，跳过发送")
-            return
+        async def on_event(delta: StreamEvent) -> None:
+            if isinstance(delta, StreamEnd):
+                finish()
+            elif isinstance(delta, TextDelta):
+                for item in parser.feed(delta.text):
+                    match item:
+                        case xmlite.Speech(text):
+                            await self._send_speech(focus, text)
+                        case xmlite.Intent(text):
+                            logger.debug("XMLite 意图：%r", text)
+                        case xmlite.Poke() | xmlite.PokeSelf():
+                            await self._send_poke(focus, key, item)
+                        case xmlite.Diagnostic(message):
+                            logger.warning("XMLite 诊断：%s", message)
 
+        try:
+            await self._harness.generate(
+                messages,
+                model=self._chat_model,
+                injections=self._build_injections(),
+                stream=True,
+                on_event=on_event,
+            )
+        finally:
+            # 流中断时没有 StreamEnd；正常结束后再次清空不会重复产出诊断。
+            finish()
+
+    async def _send_speech(self, focus: Focus, text: str) -> None:
         sent = await self._actions.execute(
             SendMessage(
-                adapter_id=adapter_id,
-                conversation_type=event.conversation_type,
-                conversation_id=event.conversation_id,
-                content=response,
+                adapter_id=focus.adapter_id,
+                conversation_type=focus.conversation_type,
+                conversation_id=focus.conversation_id,
+                content=text,
             )
         )
-
         # 同一信封也可能在邮箱后方排队，下一次生成前先确认这次经历。
         if isinstance(sent, SendMessageResult) and sent.feedback is not None:
             await self._perceive(sent.feedback)
 
-    async def _reply_to_poke(self, envelope: EventEnvelope) -> None:
-        """处理戳一戳事件并执行回戳"""
+    async def _find_poke_target(self, key: ConversationKey, name: str) -> str | None:
+        """按入库顺序倒查当前会话已感知的显示名称。"""
+        before = None
+        while page := await self._history.conversation(key, before=before):
+            for _, envelope in page:
+                event = envelope.event
+                users = [(event.actor_id, event.actor_name, event.actor_alias)]
+                if isinstance(event, PokeEvent):
+                    poke = event.payload
+                    users.append((poke.target_id, poke.target_name, poke.target_alias))
+                elif isinstance(event, RecallEvent):
+                    recall = event.payload
+                    users.append(
+                        (recall.sender_id, recall.sender_name, recall.sender_alias)
+                    )
+                for user_id, nickname, alias in users:
+                    if not user_id or user_id == key.account_id:
+                        continue
+                    if format_display_name(user_id, nickname, alias) == name:
+                        return user_id
+            before = page[-1][0]
+        return None
 
-        event = envelope.event
-
-        if not isinstance(event, PokeEvent):
+    async def _send_poke(
+        self, focus: Focus, key: ConversationKey, item: xmlite.Poke | xmlite.PokeSelf
+    ) -> None:
+        providers = self._providers_by_adapter.get(focus.adapter_id)
+        if (
+            focus.conversation_type not in ("private", "group")
+            or providers is None
+            or providers.message is None
+        ):
+            logger.warning("XMLite 当前会话不支持戳一戳")
             return
 
-        if envelope.adapter_id is None:
-            return
+        if isinstance(item, xmlite.PokeSelf):
+            user_id = key.account_id
+        elif item.target is None:
+            if focus.conversation_type != "private":
+                logger.warning("XMLite 无参数 poke 仅限私聊")
+                return
+            user_id = focus.conversation_id
+        else:
+            user_id = await self._find_poke_target(key, item.target)
+            if user_id is None:
+                logger.warning("XMLite 未找到戳一戳目标 %r", item.target)
+                return
 
-        if event.payload.target_id != event.account_id:
-            return
-
-        user_id = event.actor_id
-
-        if user_id is None or user_id == event.account_id:
-            return
-
-        if event.conversation_type in ("group", "private"):
-            await self._actions.execute(
-                Poke(
-                    adapter_id=envelope.adapter_id,
-                    conversation_type=event.conversation_type,
-                    conversation_id=event.conversation_id,
-                    user_id=user_id,
-                )
+        # send_poke 没有反馈信封，仅由平台的自身 PokeEvent 记录经历。
+        await self._actions.execute(
+            Poke(
+                focus.adapter_id,
+                focus.conversation_type,
+                focus.conversation_id,
+                user_id,
             )
+        )
 
     def _should_respond(self, envelope: EventEnvelope) -> bool:
         """判断事件是否应触发回复。
 
-        排除自身行为以防回流自激；私聊允许非文本段，群聊需纯文本命中触发词。
+        排除自身回流；群消息需命中触发词，戳一戳仅在目标为自身时触发。
         """
         event = envelope.event
 
@@ -183,6 +240,13 @@ class Actor:
             and event.conversation_id not in self._private_allowlist
         ):
             return False
+
+        if isinstance(event, PokeEvent):
+            return (
+                event.conversation_type in ("private", "group")
+                and event.actor_id is not None
+                and event.payload.target_id == event.account_id
+            )
 
         if isinstance(event, MessageEvent):
             segments = event.payload.segments
@@ -223,6 +287,9 @@ class Actor:
         if not self._should_perceive(envelope):
             return None
         event = envelope.event
+        if isinstance(event, PokeEvent) and event.actor_id == event.account_id:
+            if await self._history.get(envelope.event_id) is not None:
+                return None
         if isinstance(event, MessageEvent) and event.actor_id == event.account_id:
             if await self._history.has_self_message(
                 ConversationKey.of(envelope), event.payload.message_id
@@ -262,15 +329,8 @@ class Actor:
             return
 
         try:
-            match resolved.event:
-                case MessageEvent():
-                    await self._chat(resolved)
-
-                case PokeEvent():
-                    await self._reply_to_poke(resolved)
-
-                case _:
-                    pass
+            if isinstance(resolved.event, (MessageEvent, PokeEvent)):
+                await self._chat(resolved)
 
         except ActionRejectedError:
             logger.error(

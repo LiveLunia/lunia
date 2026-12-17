@@ -115,6 +115,7 @@ class Runtime:
             perception_prompt=config.actor.perception_prompt,
             chat_model=config.actor.chat_model,
             system_prompt=config.actor.system_prompt,
+            xmlite_prompt=config.actor.xmlite_prompt,
             private_allowlist=config.actor.private_allowlist,
             group_trigger=config.actor.group_trigger,
             providers_by_adapter=providers_by_adapter,

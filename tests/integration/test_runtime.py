@@ -2,7 +2,7 @@ import asyncio
 import logging
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import aiosqlite
 import pytest
@@ -21,8 +21,8 @@ from lunia.core.events.models import (
 from lunia.core.history.store import HistoryStore
 from lunia.core.runtime import Runtime
 from lunia.harness import SessionKey
-from lunia.llm import LLMRequest, LLMResponse, Message, ModelConfig, ProviderConfig
-from lunia.llm.models import TextPart
+from lunia.llm import LLMRequest, Message, ModelConfig, ProviderConfig
+from lunia.llm.models import StreamEnd, TextDelta, TextPart
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.logging import PERCEPTION_LOGGER_NAME
 from lunia.resources.models import BytesSource
@@ -43,6 +43,7 @@ def runtime_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RuntimeCo
             name="小鸽子",
             system_prompt="离线系统提示词",
             perception_prompt="感知格式",
+            xmlite_prompt="离线行为协议",
             chat_model="configured-chat",
             private_allowlist=("2", "7"),
             group_trigger="Pigeon",
@@ -100,33 +101,42 @@ def test_napcat_events_reach_runtime_consumers(
     is_group = conversation_type == "group"
     text = "Hello Pigeon" if is_group else "Hello from private chat"
     follow_up = "Pigeon, remember me?"
-    first_reply_parts = (
-        () if empty_first_reply else (TextPart("离线模型"), TextPart("回复"))
-    )
     first_reply = "离线模型回复"
     second_reply = "离线模型再次回复"
-    first_assistant = Message(role="assistant", content=first_reply_parts)
-    second_assistant = Message(role="assistant", content=(TextPart(second_reply),))
     source_url = "ws://secondary.invalid"
     reply_ids: dict[str, str | int] = {first_reply: 51, second_reply: "52"}
     replies = [second_reply] if empty_first_reply else [first_reply, second_reply]
 
     async def scenario() -> None:
-        complete = AsyncMock(
+        sent_before_end = []
+
+        async def response(text: str):
+            if text == second_reply:
+                yield TextDelta("<poke>离线昵称</poke>")
+            if text:
+                yield TextDelta("<intent>回答</intent><spe")
+                yield TextDelta(f"ech>{text}</speech>")
+                sent_before_end.extend(
+                    params["message"]
+                    for _, action, params, _ in api_calls
+                    if action == "send_msg" and params["message"] == text
+                )
+            yield StreamEnd("offline-model", "stop" if text else "content_filter")
+
+        async def poke_response():
+            yield TextDelta(
+                "<poke>离线昵称</poke>" if is_group else "<intent>保持安静</intent>"
+            )
+            yield StreamEnd("offline-model", "stop")
+
+        stream = Mock(
             side_effect=[
-                LLMResponse(
-                    message=first_assistant,
-                    model="offline-model",
-                    finish_reason="content_filter" if empty_first_reply else "stop",
-                ),
-                LLMResponse(
-                    message=second_assistant,
-                    model="offline-model",
-                    finish_reason="stop",
-                ),
+                response("" if empty_first_reply else first_reply),
+                poke_response(),
+                response(second_reply),
             ]
         )
-        monkeypatch.setattr(OpenAICompatibleClient, "complete", complete)
+        monkeypatch.setattr(OpenAICompatibleClient, "stream", stream)
         runtime = Runtime(runtime_config)
         assert runtime.adapter.adapter_id == "offline-napcat"
         assert runtime.actor.identity == ActorIdentity("offline-actor", "小鸽子")
@@ -229,6 +239,7 @@ def test_napcat_events_reach_runtime_consumers(
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
         await asyncio.wait_for(runtime.run(), timeout=5)
+        assert sent_before_end == replies
         assert [item.event.kind for item in received] == [
             "chat.message",
             "chat.poke",
@@ -254,10 +265,11 @@ def test_napcat_events_reach_runtime_consumers(
             await runtime.llm.complete(LLMRequest(model="chat", messages=[]))
 
         system = Message(
-            role="system", content=(TextPart("离线系统提示词\n\n感知格式"),)
+            role="system",
+            content=(TextPart("离线系统提示词\n\n感知格式\n\n离线行为协议"),),
         )
-        first_request, second_request = [
-            call.kwargs["messages"] for call in complete.await_args_list
+        first_request, poke_request, second_request = [
+            call.kwargs["messages"] for call in stream.call_args_list
         ]
         assert second_request[: len(first_request)] == first_request
         assert second_request[1] is first_request[1]
@@ -269,27 +281,27 @@ def test_napcat_events_reach_runtime_consumers(
             first_turn.append(
                 Message("assistant", (TextPart(f"你:\n  · {first_reply}"),))
             )
-        background = "" if is_group else "离线昵称戳了戳你\n\n"
-        second_user = Message(
-            "user", (TextPart(f"{background}离线昵称:\n  · {follow_up}"),)
-        )
-        assert [call.kwargs for call in complete.await_args_list] == [
+        poke_user = poke_request[-1]
+        assert poke_user.role == "user"
+        if is_group:
+            # 群戳来自另一个 Adapter，不能带入 secondary 的消息。
+            assert poke_user.content[0].text.endswith(f"{prefix}\n\n离线昵称戳了戳你")
+            poke_context = [poke_user]
+        else:
+            assert poke_user.content[0].text == "离线昵称戳了戳你"
+            first_turn.append(poke_user)
+            poke_context = first_turn
+        second_user = Message("user", (TextPart(f"离线昵称:\n  · {follow_up}"),))
+        assert [call.kwargs for call in stream.call_args_list] == [
             {
                 "model": "offline-model",
                 "max_tokens": None,
                 "tools": (),
                 "temperature": None,
                 "reasoning_effort": None,
-                "messages": [system, first_user],
-            },
-            {
-                "model": "offline-model",
-                "max_tokens": None,
-                "tools": (),
-                "temperature": None,
-                "reasoning_effort": None,
-                "messages": [system, *first_turn, second_user],
-            },
+                "messages": [system, *context],
+            }
+            for context in ([first_user], poke_context, [*first_turn, second_user])
         ]
         conversation_id = "10" if is_group else "2"
         key = SessionKey("secondary", conversation_type, conversation_id)
@@ -328,9 +340,9 @@ def test_napcat_events_reach_runtime_consumers(
         )
         (main_client,) = main_clients
         assert main_client.url == "ws://primary.invalid"
-        poke_url = main_client.url if is_group else source_url
         assert [call for call in api_calls if call[1] == "send_poke"] == [
-            (poke_url, "send_poke", poke_params, 10.0)
+            *([(main_client.url, "send_poke", poke_params, 10.0)] if is_group else []),
+            (source_url, "send_poke", poke_params, 10.0),
         ]
         lookup = "get_group_member_info" if is_group else "get_stranger_info"
         lookup_scope = {"group_id": "10"} if is_group else {"no_cache": False}
@@ -460,18 +472,15 @@ def test_runtime_drains_replies_before_closing_connection(
             finally:
                 steps.append("NapCat closed")
 
-        async def complete(**_kwargs: object) -> LLMResponse:
+        async def stream(**_kwargs: object):
             generating.set()
             await release_reply.wait()
             assert runtime.actor._state == ActorState(
                 "online", "chatting", Focus("offline-napcat", "private", "2")
             )
             assert await runtime.resources.read(resource.id) == image_data
-            return LLMResponse(
-                message=Message(role="assistant", content=(TextPart("排空期间回复"),)),
-                model="offline-model",
-                finish_reason="stop",
-            )
+            yield TextDelta("<speech>排空期间回复</speech>")
+            yield StreamEnd("offline-model", "stop")
 
         async def call_api(
             _client: NapCatClient,
@@ -506,8 +515,8 @@ def test_runtime_drains_replies_before_closing_connection(
 
         monkeypatch.setattr(NapCatClient, "run", keep_connection)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
-        model = AsyncMock(side_effect=complete)
-        monkeypatch.setattr(OpenAICompatibleClient, "complete", model)
+        model = Mock(side_effect=stream)
+        monkeypatch.setattr(OpenAICompatibleClient, "stream", model)
         monkeypatch.setattr(runtime.bus, "stop", finish_bus)
         monkeypatch.setattr(runtime.history, "close", finish_history)
         monkeypatch.setattr(runtime.llm, "close", finish_llm)
@@ -542,7 +551,7 @@ def test_runtime_drains_replies_before_closing_connection(
                 "LLM closed",
                 "resources closed",
             ]
-            model.assert_awaited_once()
+            model.assert_called_once()
             assert runtime.actor._state == ActorState()
             assert asyncio.all_tasks() == {asyncio.current_task()}
         finally:

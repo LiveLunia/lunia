@@ -33,6 +33,8 @@ def test_load_example(config_file: Path) -> None:
     assert config.actor.id == "columbula"
     assert config.actor.name == "小鸽子"
     assert config.actor.system_prompt.startswith("你是小鸽子")
+    for tag in ("<speech>", "<intent>", "<poke/>", "<poke>", "<pokeself/>"):
+        assert tag in config.actor.xmlite_prompt
     assert config.actor.chat_model == "chat"
     assert config.actor.private_allowlist == ("YOUR_QQ_ID",)
     assert config.actor.group_trigger == "lunia"
@@ -79,6 +81,7 @@ def test_multiple_providers_and_model_aliases(
         ('url: "ws://127.0.0.1:13799"', 'url: "http://localhost"', "napcat.url"),
         ("max_turns: 20", "max_turns: true", "harness.max_turns"),
         ('id: "columbula"', "id: 1", "actor.id"),
+        ("xmlite_prompt: |", "other_prompt: |", "actor.xmlite_prompt"),
         ('- "YOUR_QQ_ID"', "- 12345", r"actor.response.private_allowlist\[0\]"),
         ('group_trigger: "lunia"', 'group_trigger: ""', "actor.response.group_trigger"),
         ('provider: "deepseek"', 'provider: "missing"', "llm.models.chat.provider"),
