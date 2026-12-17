@@ -15,7 +15,9 @@ from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.models import Poke, SendMessage, SendMessageResult
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
+from lunia.core.events.bus import EventBus
 from lunia.core.events.consumer import AsyncConsumer
+from lunia.core.events.dispatcher import EventDispatcher
 from lunia.core.events.models import (
     EventEnvelope,
     ImageSegment,
@@ -119,14 +121,20 @@ def actor_stack(history: HistoryStore) -> tuple[Actor, Mock, Mock, Mock, Mock]:
     return actor, harness, actions, user, conversation
 
 
+async def run_turn(actor: Actor, envelope: EventEnvelope) -> None:
+    actor.start()
+    try:
+        await actor.handle(envelope)
+    finally:
+        await actor.drain()
+
+
 def test_actor_retains_activity_and_switches_focus_between_replies(
     actor_stack: tuple[Actor, Mock, Mock, Mock, Mock],
 ) -> None:
     actor, harness, actions, user, conversation = actor_stack
     assert actor.identity is IDENTITY
     assert actor._state == ActorState()
-    actor.start()
-    assert actor._state == ActorState(presence="online")
     private_state = ActorState("online", "chatting", Focus(ADAPTER, "private", "7"))
     group_state = ActorState("online", "chatting", Focus(ADAPTER, "group", "10"))
 
@@ -142,16 +150,16 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
         image_only = replace(
             PRIVATE, payload=MessagePayload("42", (ImageSegment("photo.jpg", None),))
         )
-        await actor.handle(EventEnvelope(image_only, ADAPTER))
+        await run_turn(actor, EventEnvelope(image_only, ADAPTER))
         assert actor._state == private_state
-        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        await run_turn(actor, EventEnvelope(GROUP, ADAPTER))
         assert actor._state == group_state
         own_message = replace(
             GROUP,
             actor_id=GROUP.account_id,
             payload=MessagePayload("44", (TextSegment("Pigeon 收到"),)),
         )
-        await actor.handle(EventEnvelope(own_message, ADAPTER))
+        await run_turn(actor, EventEnvelope(own_message, ADAPTER))
         assert actor._state == group_state
 
     asyncio.run(scenario())
@@ -189,8 +197,6 @@ def test_actor_retains_activity_and_switches_focus_between_replies(
     )
     actor.stop()
     assert actor._state == ActorState()
-    actor.start()
-    assert actor._state == ActorState(presence="online")
 
 
 @pytest.mark.parametrize(
@@ -245,9 +251,8 @@ def test_actor_filters_before_starting_a_turn(
     history: HistoryStore,
 ) -> None:
     actor, harness, actions, _, _ = actor_stack
-    actor.start()
 
-    asyncio.run(actor.handle(envelope))
+    asyncio.run(run_turn(actor, envelope))
 
     event = envelope.event
     if envelope.adapter_id:
@@ -259,7 +264,6 @@ def test_actor_filters_before_starting_a_turn(
     assert asyncio.run(history.recent()) == [replace(envelope, event=event)]
     harness.generate.assert_not_awaited()
     actions.execute.assert_not_awaited()
-    assert actor._state == ActorState(presence="online")
 
 
 def test_consumer_logs_duplicate_and_processes_next_message(
@@ -273,11 +277,13 @@ def test_consumer_logs_duplicate_and_processes_next_message(
 
     async def scenario() -> None:
         await history.append(duplicate)
+        actor.start()
         consumer = AsyncConsumer(actor.handle)
         consumer.start()
         consumer.receive(duplicate)
         consumer.receive(following)
         await asyncio.wait_for(consumer.stop(), timeout=2)
+        await actor.drain()
         assert await history.get(duplicate.event_id) == duplicate
         assert await history.get(following.event_id) is not None
 
@@ -312,7 +318,6 @@ def test_actor_only_replies_to_others_poking_its_account(
     should_reply: bool,
 ) -> None:
     actor, harness, actions, _, _ = actor_stack
-    actor.start()
     event = PokeEvent(
         platform=conversation.platform,
         account_id=conversation.account_id,
@@ -326,7 +331,7 @@ def test_actor_only_replies_to_others_poking_its_account(
         payload=PokePayload(target_id, None, None, "戳了戳", ""),
     )
 
-    asyncio.run(actor.handle(EventEnvelope(event, ADAPTER)))
+    asyncio.run(run_turn(actor, EventEnvelope(event, ADAPTER)))
 
     if should_reply:
         harness.generate.assert_awaited_once()
@@ -372,7 +377,6 @@ def test_actor_logs_failures_and_handles_the_next_message(
 ) -> None:
     monkeypatch.setenv("LUNIA_DEBUG", "1" if debug else "0")
     actor, harness, actions, _, _ = actor_stack
-    actor.start()
     private_detail = "上游响应中的私有正文"
     if failure == "model":
         fail_first(harness, private_detail)
@@ -382,11 +386,11 @@ def test_actor_logs_failures_and_handles_the_next_message(
         actions.execute.side_effect = [RuntimeError(private_detail), None]
 
     async def scenario() -> None:
-        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await run_turn(actor, EventEnvelope(PRIVATE, ADAPTER))
         assert actor._state == ActorState(
             "online", "chatting", Focus(ADAPTER, "private", "7")
         )
-        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        await run_turn(actor, EventEnvelope(GROUP, ADAPTER))
 
     asyncio.run(scenario())
 
@@ -417,10 +421,38 @@ def feedback(message_id: str, text: str) -> SendMessageResult:
     return SendMessageResult(message_id, EventEnvelope(event, ADAPTER))
 
 
+async def run_feedback_turn(actor, actions, envelope, replies):
+    dispatcher = EventDispatcher()
+    bus = EventBus(dispatcher)
+    consumer = AsyncConsumer(actor.handle)
+    dispatcher.subscribe("chat.message", consumer.receive)
+    results = iter(replies)
+
+    async def send(action):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        bus.publish(result.feedback)
+        bus.publish(EventEnvelope(result.feedback.event, ADAPTER))
+        return result
+
+    actions.execute.side_effect = send
+    await bus.start()
+    consumer.start()
+    actor.start()
+    try:
+        bus.publish(envelope)
+        await bus.queue.join()
+        await consumer.mailbox.join()
+        await actor.drain()
+    finally:
+        await bus.stop()
+        await consumer.stop()
+
+
 def test_streamed_speeches_record_only_confirmed_messages(actor_stack, history, caplog):
     actor, harness, actions, _, _ = actor_stack
     sent = [feedback("51", "第一条"), feedback("52", "第二条")]
-    actions.execute.side_effect = sent
     caplog.set_level(logging.DEBUG, logger="lunia.actor.actor")
 
     async def generate(messages, *, on_event, **kwargs):
@@ -435,16 +467,13 @@ def test_streamed_speeches_record_only_confirmed_messages(actor_stack, history, 
 
     async def scenario():
         envelope = EventEnvelope(PRIVATE, ADAPTER)
-        await actor.handle(envelope)
-        for result in sent:
-            # 模拟邮箱稍后收到同一条自身消息，以新的信封 ID 回流。
-            await actor.handle(EventEnvelope(result.feedback.event, ADAPTER))
+        await run_feedback_turn(actor, actions, envelope, sent)
         rows = await history.conversation(ConversationKey.of(envelope), after=0)
         assert [e.event.payload for _, e in rows] == [
             PRIVATE.payload,
             *(r.feedback.event.payload for r in sent),
         ]
-        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await run_turn(actor, EventEnvelope(PRIVATE, ADAPTER))
         context = harness.generate.await_args.args[0]
         assert [m.role for m in context] == ["user", "assistant", "user"]
         assert context[1].content[0].text == "你:\n  · 第一条\n  · 第二条"
@@ -465,7 +494,7 @@ def test_stream_interruption_preserves_confirmed_speech(
 ):
     actor, harness, actions, _, _ = actor_stack
     first = feedback("51", "已发送")
-    actions.execute.side_effect = [first, RuntimeError("发送失败"), None]
+    results = [first, RuntimeError("发送失败")]
 
     async def generate(messages, *, on_event, **kwargs):
         await on_event(TextDelta("<speech>已发送</speech><speech>未完成"))
@@ -482,9 +511,9 @@ def test_stream_interruption_preserves_confirmed_speech(
         envelope = EventEnvelope(PRIVATE, ADAPTER)
         if failure == "cancel":
             with pytest.raises(asyncio.CancelledError):
-                await actor.handle(envelope)
+                await run_feedback_turn(actor, actions, envelope, results)
         else:
-            await actor.handle(envelope)
+            await run_feedback_turn(actor, actions, envelope, results)
         rows = await history.conversation(ConversationKey.of(envelope), after=0)
         assert [e.event.payload for _, e in rows] == [
             PRIVATE.payload,
@@ -495,7 +524,7 @@ def test_stream_interruption_preserves_confirmed_speech(
             assert "未闭合标签" in caplog.text
         harness.generate.side_effect = stream_reply
         actions.execute.side_effect = None
-        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await run_turn(actor, EventEnvelope(PRIVATE, ADAPTER))
         assert (
             harness.generate.await_args.args[0][-2].content[0].text == "你:\n  · 已发送"
         )
@@ -525,7 +554,7 @@ def test_xmlite_poke_sequence(actor_stack, history, caplog, source):
         "<speech>前</speech><poke/><poke>Tlipoca</poke>"
         "<poke>tlipoca</poke><pokeself/><speech>后</speech>",
     )
-    asyncio.run(actor.handle(EventEnvelope(source, ADAPTER)))
+    asyncio.run(run_turn(actor, EventEnvelope(source, ADAPTER)))
     address = (ADAPTER, source.conversation_type, source.conversation_id)
     expected = [call(SendMessage(*address, "前"))]
     if source.conversation_type == "private":
@@ -546,7 +575,7 @@ def test_unsupported_poke_does_not_block_speech(actor_stack, caplog):
     actor, harness, actions, _, _ = actor_stack
     xmlite_reply(harness, "<pokeself/><speech>继续</speech>")
     channel = replace(GROUP, conversation_type="channel")
-    asyncio.run(actor.handle(EventEnvelope(channel, ADAPTER)))
+    asyncio.run(run_turn(actor, EventEnvelope(channel, ADAPTER)))
     actions.execute.assert_awaited_once_with(
         SendMessage(ADAPTER, "channel", "10", "继续")
     )
@@ -574,7 +603,7 @@ def test_poke_recent_display_name_in_current_conversation(actor_stack, history):
             await history.append(
                 EventEnvelope(replace(GROUP, actor_name="其他人"), ADAPTER)
             )
-        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        await run_turn(actor, EventEnvelope(GROUP, ADAPTER))
 
     asyncio.run(run())
     actions.execute.assert_awaited_once_with(Poke(ADAPTER, "group", "10", "9"))
@@ -590,7 +619,7 @@ def test_poke_history_only_from_self_notice(actor_stack, history, rejected):
         actions.execute.return_value = None
 
     async def run():
-        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await run_turn(actor, EventEnvelope(PRIVATE, ADAPTER))
         assert len(await history.recent()) == 1
         if not rejected:
             own = PokeEvent(
@@ -606,8 +635,8 @@ def test_poke_history_only_from_self_notice(actor_stack, history, rejected):
                 PokePayload("7", None, None, "戳了戳", ""),
             )
             notice = EventEnvelope(own, ADAPTER)
-            await actor.handle(notice)
-            await actor.handle(notice)
+            await run_turn(actor, notice)
+            await run_turn(actor, notice)
             assert len(await history.recent()) == 2
             assert (await history.get(notice.event_id)).event.actor_id == "1"
         harness.generate.assert_awaited_once()
@@ -658,6 +687,229 @@ def test_context_trims_and_restores_complete_rounds(history: HistoryStore) -> No
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_feedback_barrier_after_last_action(actor_stack, history, monkeypatch, fail):
+    actor, harness, actions, _, _ = actor_stack
+    dispatcher = EventDispatcher()
+    bus = EventBus(dispatcher)
+    consumer = AsyncConsumer(actor.handle)
+    dispatcher.subscribe("chat.message", consumer.receive)
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    confirming = asyncio.Event()
+    append = history.append
+    confirm = actor._confirm_speech
+    results = [feedback("51", "A"), feedback("52", "C")]
+    b = replace(PRIVATE, payload=MessagePayload("B", (TextSegment("B"),)))
+
+    async def delayed_append(envelope):
+        if envelope.event.payload.message_id == "51":
+            blocked.set()
+            await release.wait()
+        await append(envelope)
+
+    async def observe_confirmation(key, pending):
+        confirming.set()
+        await confirm(key, pending)
+
+    async def send(action):
+        result = results[0 if action.content == "A" else 1]
+        bus.publish(result.feedback)
+        return result
+
+    async def generate(messages, *, on_event, **kwargs):
+        if harness.generate.await_count == 1:
+            await on_event(TextDelta("<speech>A</speech>"))
+            await blocked.wait()
+            bus.publish(EventEnvelope(b, ADAPTER))
+            await on_event(TextDelta("<speech>C</speech>"))
+            if fail:
+                raise RuntimeError("流中断")
+        await on_event(StreamEnd("offline", "stop"))
+        return RESULT
+
+    monkeypatch.setattr(history, "append", delayed_append)
+    monkeypatch.setattr(actor, "_confirm_speech", observe_confirmation)
+    harness.generate.side_effect = generate
+    actions.execute.side_effect = send
+
+    async def scenario():
+        await bus.start()
+        consumer.start()
+        actor.start()
+        initial = EventEnvelope(PRIVATE, ADAPTER)
+        try:
+            bus.publish(initial)
+            await confirming.wait()
+            assert actions.execute.await_count == 2
+            assert harness.generate.await_count == 1
+            assert len(await history.recent()) == 1
+        finally:
+            release.set()
+            await bus.stop()
+            await consumer.stop()
+            await actor.drain()
+        rows = await history.conversation(ConversationKey.of(initial), after=0)
+        assert [e.event.payload.message_id for _, e in rows] == ["42", "51", "B", "52"]
+        assert harness.generate.await_count == 2
+        messages = harness.generate.await_args.args[0]
+        assert [m.role for m in messages] == ["user", "assistant", "user", "assistant"]
+        assert [m.content[0].text[-1] for m in messages[1:]] == ["A", "B", "C"]
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_missing_published_feedback_stops_before_next_snapshot(
+    actor_stack, history, monkeypatch, caplog
+):
+    actor, harness, actions, _, _ = actor_stack
+    actions.execute.return_value = feedback("51", "Pigeon 收到")
+    monkeypatch.setattr("lunia.actor.actor.FEEDBACK_TIMEOUT", 0.05)
+
+    async def scenario():
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        actor.start()
+        with pytest.raises(TimeoutError):
+            await actor.drain()
+        assert len(await history.recent()) == 2
+        actions.execute.assert_awaited_once()
+        harness.generate.assert_awaited_once()
+
+    asyncio.run(scenario())
+    assert "入库确认超时" in caplog.text
+
+
+def test_cancel_during_generation_preserves_cancellation_with_missing_feedback(
+    actor_stack, monkeypatch, caplog
+):
+    actor, harness, actions, _, _ = actor_stack
+    actions.execute.return_value = feedback("51", "已发送")
+    monkeypatch.setattr("lunia.actor.actor.FEEDBACK_TIMEOUT", 0.05)
+    sent = asyncio.Event()
+
+    async def generate(messages, *, on_event, **kwargs):
+        await on_event(TextDelta("<speech>已发送</speech>"))
+        sent.set()
+        await asyncio.Future()
+
+    harness.generate.side_effect = generate
+
+    async def scenario():
+        worker = actor.start()
+        await actor.handle(EventEnvelope(PRIVATE, ADAPTER))
+        await sent.wait()
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await actor.drain()
+        assert worker.cancelled()
+        assert actor._worker is None
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+    assert "入库确认超时" in caplog.text
+
+
+def test_feedback_timeout_does_not_wait_for_stalled_perception(
+    actor_stack, history, monkeypatch
+):
+    actor, _, actions, _, _ = actor_stack
+    actions.execute.return_value = feedback("51", "Pigeon 收到")
+    monkeypatch.setattr("lunia.actor.actor.FEEDBACK_TIMEOUT", 0.1)
+    checking = asyncio.Event()
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    append = history.append
+
+    async def missing(key, message_id):
+        checking.set()
+        return False
+
+    async def delayed_append(envelope):
+        if envelope.event.conversation_type == "group":
+            blocked.set()
+            await release.wait()
+        await append(envelope)
+
+    monkeypatch.setattr(history, "has_self_message", missing)
+    monkeypatch.setattr(history, "append", delayed_append)
+
+    async def scenario():
+        consumer = AsyncConsumer(actor.handle)
+        consumer.start()
+        worker = actor.start()
+        try:
+            consumer.receive(EventEnvelope(PRIVATE, ADAPTER))
+            await checking.wait()
+            consumer.receive(EventEnvelope(GROUP, ADAPTER))
+            await blocked.wait()
+            with pytest.raises(TimeoutError):
+                await worker
+        finally:
+            release.set()
+            await consumer.stop()
+            await actor.cancel_responses()
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+@pytest.mark.parametrize("pause", ["generate", "send"])
+def test_perceive_and_merge_during_response(actor_stack, history, pause):
+    actor, harness, actions, _, _ = actor_stack
+
+    async def scenario():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        requests = []
+
+        async def generate(messages, *, on_event, **kwargs):
+            requests.append(messages)
+            if len(requests) == 1 and pause == "generate":
+                entered.set()
+                await release.wait()
+            return await stream_reply(messages, on_event=on_event)
+
+        async def send(action):
+            if pause == "send" and not entered.is_set():
+                entered.set()
+                await release.wait()
+
+        harness.generate.side_effect = generate
+        actions.execute.side_effect = send
+        consumer = AsyncConsumer(actor.handle)
+        actor.start()
+        consumer.start()
+        try:
+            consumer.receive(EventEnvelope(PRIVATE, ADAPTER))
+            await entered.wait()
+            snapshot = list(requests[0])
+            consumer.receive(EventEnvelope(GROUP, ADAPTER))
+            for text in ("B", "C"):
+                message = replace(
+                    PRIVATE, payload=MessagePayload(text, (TextSegment(text),))
+                )
+                consumer.receive(EventEnvelope(message, ADAPTER))
+            consumer.receive(EventEnvelope(GROUP, ADAPTER))
+            await consumer.mailbox.join()
+            assert len(await history.recent()) == 5
+            assert requests == [snapshot]
+            assert actor._state.focus == Focus(ADAPTER, "private", "7")
+        finally:
+            release.set()
+            await consumer.stop()
+            await actor.drain()
+
+        assert [c.args[0].conversation_id for c in actions.execute.await_args_list] == [
+            "7",
+            "10",
+            "7",
+        ]
+        assert requests[0] == snapshot
+        assert requests[2][0] is snapshot[0]
+        assert requests[2][-1].content[0].text.endswith("· B\n  · C")
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
 def test_concurrent_triggers_and_duplicate_feedback(actor_stack, history, monkeypatch):
     actor, harness, actions, _, _ = actor_stack
     background = replace(GROUP, payload=MessagePayload("5", (TextSegment("背景"),)))
@@ -670,21 +922,23 @@ def test_concurrent_triggers_and_duplicate_feedback(actor_stack, history, monkey
     fail_first(harness, "failed")
 
     async def scenario():
-        await actor.handle(ignored)
-        await actor.handle(EventEnvelope(background, ADAPTER))
+        await run_turn(actor, ignored)
+        await run_turn(actor, EventEnvelope(background, ADAPTER))
         await asyncio.gather(
             *(actor.handle(EventEnvelope(GROUP, ADAPTER)) for _ in range(3))
         )
+        actor.start()
+        await actor.drain()
         requests = [call.args[0] for call in harness.generate.await_args_list]
-        assert [len(r) for r in requests] == [1, 2, 3]
+        assert [len(r) for r in requests] == [1]
         assert requests[0][0].content[0].text.count("背景") == 1
         assert all(m.role == "user" for m in requests[-1])
         assert len(await history.recent()) == 4
-        await actor.handle(EventEnvelope(own, ADAPTER))
-        await actor.handle(EventEnvelope(own, ADAPTER))
-        await actor.handle(EventEnvelope(GROUP, ADAPTER))
+        await run_turn(actor, EventEnvelope(own, ADAPTER))
+        await run_turn(actor, EventEnvelope(own, ADAPTER))
+        await run_turn(actor, EventEnvelope(GROUP, ADAPTER))
         last = harness.generate.await_args.args[0]
-        assert [m.role for m in last] == ["user", "user", "user", "assistant", "user"]
+        assert [m.role for m in last] == ["user", "assistant", "user"]
         assert last[-2].content[0].text == "你:\n  · 真实发送"
         assert len(await history.recent()) == 6
 

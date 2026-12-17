@@ -22,7 +22,7 @@ class EventBus:
         self._task: asyncio.Task[None] | None = None
         self._accepting = False
 
-    async def start(self) -> None:
+    async def start(self) -> asyncio.Task[None]:
         """启动事件投递循环"""
         if self._task is not None:
             raise RuntimeError("EventBus 不允许多次启动")
@@ -32,6 +32,7 @@ class EventBus:
             self._run(),
             name="lunia-event-bus",
         )
+        return self._task
 
     def _check_worker(self) -> None:
         """检查事件投递任务是否意外结束。"""

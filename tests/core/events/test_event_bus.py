@@ -174,6 +174,19 @@ def test_consumer_stop_reclaims_cancelled_worker_with_pending_events() -> None:
     asyncio.run(scenario())
 
 
+def test_full_mailbox_reports_rejected_event(caplog):
+    async def ignore(envelope):
+        pass
+
+    dispatcher = EventDispatcher()
+    consumer = AsyncConsumer(ignore, maxsize=1)
+    dispatcher.subscribe("chat.message", consumer.receive)
+    dispatcher.dispatch(_message_envelope())
+    rejected = _message_envelope(2)
+    dispatcher.dispatch(rejected)
+    assert "邮箱已满" in caplog.text and rejected.event_id in caplog.text
+
+
 def test_dispatcher_matches_kind_and_isolates_receivers(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

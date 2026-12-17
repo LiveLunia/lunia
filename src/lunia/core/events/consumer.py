@@ -25,10 +25,11 @@ class AsyncConsumer:
     def receive(self, envelope: EventEnvelope) -> None:
         self.mailbox.put_nowait(envelope)
 
-    def start(self) -> None:
+    def start(self) -> asyncio.Task[None]:
         if self._task is not None:
             raise RuntimeError("AsyncConsumer 已启动")
         self._task = asyncio.create_task(self.run())
+        return self._task
 
     async def run(self) -> None:
         while True:

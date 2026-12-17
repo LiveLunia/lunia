@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 
 from lunia.logging import get_logger
@@ -44,6 +45,12 @@ class EventDispatcher:
         for receiver in receivers:
             try:
                 receiver(envelope)
+            except asyncio.QueueFull:
+                logger.error(
+                    "消费者邮箱已满，投递失败 event_type=%s event_id=%s",
+                    event_type,
+                    envelope.event_id,
+                )
             except Exception:
                 logger.exception(
                     "事件投递失败: event_type=%s",

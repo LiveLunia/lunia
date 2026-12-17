@@ -123,8 +123,8 @@ class NapCatAdapter:
             event=event,
         )
 
-        if self._accepting_events:
-            self._bus.publish(envelope)
+        if not self._bus.publish(envelope):
+            logger.error("自身消息未进入 EventBus event_id=%s", envelope.event_id)
         return envelope
 
     async def start(self) -> None:
@@ -145,7 +145,7 @@ class NapCatAdapter:
         await asyncio.shield(self._task)
 
     def stop_accepting_events(self) -> None:
-        """停止发布上报，连接继续接收待完成的 API 响应。"""
+        """停止外部上报，保留 API 回包和在途发送的自身反馈。"""
         self._accepting_events = False
 
     async def stop(self) -> None:

@@ -94,15 +94,15 @@ class EventEnvelope:
 1. `NapCatClient` 将收到的数据解码为 JSON 字典；非法 JSON 会记录警告并跳过。
 2. `echo` 不为 `None` 的消息作为 API 响应唤醒对应 Future，不走聊天事件解析。
 3. 其余消息同步回调 `NapCatAdapter.on_event()`，缓存 `self_id` 并交给 `parse_chat()` 处理。时间戳或必填文本类型不对会触发解析异常，由 Adapter 记录并跳过；可选名称字段类型不对按缺失处理；心跳和其他未支持的通知返回 `None` 直接忽略。
-4. Adapter 构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)`，调用 `EventBus.publish(envelope)` 非阻塞入队，返回 `False` 时记一条调试日志。
+4. Adapter 构造 `EventEnvelope(adapter_id=self.adapter_id, event=event)`，调用 `EventBus.publish(envelope)` 非阻塞入队，总线满时拒收并计数。
 5. 后台任务 `lunia-event-bus` 按入队顺序调用 `EventDispatcher.dispatch(envelope)`。分发器按 `envelope.event.kind` 快照当前订阅列表，依注册顺序同步调用各 `receiver(envelope)`。
-6. `Runtime` 中的三路 `AsyncConsumer` 通过 `receive(envelope)` 把信封放入各自邮箱（默认容量 256），再在独立异步任务中串行处理，彼此并发互不阻塞。
+6. `Runtime` 将三类事件交给同一个 `AsyncConsumer` 邮箱（默认容量 256），串行调用 `Actor.handle()`。邮箱已满时 Dispatcher 记录拒收的事件类型和信封 ID。
 
 ### 原始事件、感知补全与纯字符串呈现
 
 - **共享补全函数（[`resolvers/event.py`](../src/lunia/resolvers/event.py)）**：`Actor.handle()` 调用 `resolve_event()`。它会按 `envelope.adapter_id` 查找来源实例的 `UserProvider` 与 `ConversationProvider`，通过 `UserNameResolver` 和 `ConversationResolver` 优先复用事件字段与进程内 TTL/LRU 缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024），仅在缺失时发起远端补查；查询失败保留已有名称，用户空群名片/备注写入 `""` 负缓存哨兵避免重复穿透查询。最后通过 `dataclasses.replace()` 返回补全后的新 `EventEnvelope` 副本，**保持原始事件不可变并与补全后的感知事件分离**。
-- **角色主体消费（`Actor.handle`）**：订阅全量 `chat.message`、`chat.poke`、`chat.recall`。补全后调用纯字符串 [`formatters/actor.py`](../src/lunia/formatters/actor.py) 的 `format_actor_event()` 生成角色视角文本并输出到感知终端；识别并跳过自身行为（`actor_id == account_id`），仅对通过过滤的 `MessageEvent` 经 `ConvService`（注入 `PromptInjection(system)`）与 `ActionRouter` 发起回复。未触发模型调用的事件目前暂未进入独立角色 `History`。
-- **感知展示与回戳**：Actor 用 `lunia.perception` 展示角色感知正文。通过响应过滤且目标为本账号的戳一戳，由 Actor 按 `envelope.adapter_id` 回发 `Poke`。
+- **感知与响应**：`actor/perception.py` 对自身回流去重、补全事件、追加 History 并展示角色感知。即使不触发响应，事件也会独立记录。收到指向自身的外部 Poke 后，模型可以选择回应或保持安静。
+- **自身反馈**：Speech 成功反馈必须经过 EventBus 和已有感知邮箱。Actor 在整轮结束后统一检查有效反馈是否入库。Poke 和撤回依赖平台通知，不补造事件。
 
 ### 纯字符串格式化约定
 
@@ -118,4 +118,4 @@ class EventEnvelope:
 - **满队拒收**：总线队列默认容量 `1024`。`publish()` 非阻塞入队，成功返回 `True`；队列满时不抛 `asyncio.QueueFull`，而是递增 `dropped_events`、在第 1 次及每 10 次拒收时记录警告并返回 `False`。
 - **总线状态异常**：总线未运行（`not _accepting`）或后台投递任务已取消、报错、意外结束时，`publish()` 会抛出 `RuntimeError` 并交给发布者处理。
 - **异常隔离**：单个 `EventReceiver` 抛异常（例如某个 `AsyncConsumer` 邮箱满抛出 `asyncio.QueueFull`）时，`EventDispatcher` 记录异常并继续投递其余订阅者；异步处理器内部抛出的异常由 `AsyncConsumer.run()` 捕获记录，失败事件不重投。
-- **排空与关闭**：退出时 `Runtime` 经 `AsyncExitStack` 按依赖逆序清理：先调用 `adapter.stop_accepting_events()` 停收新上报（连接继续接收在途 API 回包）→ `EventBus.stop(timeout=5.0)` 排空总线 → 排空 `actor_consumer` 后调用 `actor.stop()` → 依次关闭 `NapCatAdapter`、`LLMManager` 与 `ResourceStore`；单步清理失败后仍会执行后续步骤。
+- **排空与关闭**：先停止外部上报，保留 API 回包。完成已登记响应及其自身反馈后再停总线和感知消费者。详见[运行时排空顺序](architecture.md#启动与逆序排空释放)。

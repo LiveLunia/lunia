@@ -32,7 +32,7 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 | 模块组 | 主要职责 |
 | --- | --- |
 | `config.py`、`config.example.yaml` | R2 最小 YAML 运行配置加载器。在启动入口校验 `napcat`、`llm`（多 Provider、多模型别名与模型级默认 `generation` 参数）、`harness.max_turns`、`actor` 字段及跨节引用；密钥仅在 YAML 中声明环境变量名并从进程环境读取，隐藏于 `repr`。 |
-| `actor/` | R2 最小角色主体层：`state.py` 定义 `ActorIdentity`、`ActorState`、`Presence`、`Activity`、`Focus`；`actor.py` 实现 `Actor`，正式接管 `Runtime` 聊天响应，统筹全事件感知补全、角色视角格式化、最小回复过滤、提示词注入与出站行动。 |
+| `actor/` | `actor.py` 持有角色状态、感知与响应策略，协调会话快照和单个响应任务。`perception.py` 负责去重、感知补全、入库和展示。`context.py` 从 History 增量组装模型输入。 |
 | `adapters/napcat/` | 维护 WebSocket 连接（Bearer 鉴权、重连、`echo` 请求匹配）、将受支持 OneBot 上报（`message`、`message_sent`、戳一戳、撤回）解析为不可变 `ChatEvent`、按 6 个分类提供 108 个 `NapCatAPI` 方法；通过 `NapCatMessageProvider` / `NapCatUserProvider` / `NapCatConversationProvider` 暴露能力，并在消息发送成功后通过 `_on_message_sent` 将自身消息合成为 `MessageEvent` 回流至 `EventBus`。 |
 | `core/events/` | 定义不可变聊天事件与 `EventEnvelope`，提供有界 FIFO 事件总线 `EventBus`、按 `event.kind` 同步派发的 `EventDispatcher`，以及各自带独立邮箱串行执行的 `AsyncConsumer`。 |
 | `core/history/` | `HistoryStore` 以 SQLite（WAL）追加保存角色感知的事件信封。全局近期查询按创建时间排序，会话增量查询按入库顺序读取。 |
@@ -50,32 +50,26 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 ### 入站、自身回流与 Actor 消费
 
 1. `NapCatClient` 解码 WebSocket JSON 并按 `echo` 分流：带 `echo` 的回包唤醒对应 `call_api()` Future，其余上报同步回调 `NapCatAdapter.on_event()`。
-2. `NapCatAdapter` 调用 `parse_chat()` 将报文转为不可变 `ChatEvent`（单条解析失败记录并跳过），包装为 `EventEnvelope(adapter_id=self.adapter_id, event=event)` 后通过 `EventBus.publish()` 非阻塞入队；另外，当出站 `NapCatMessageProvider.send_message()` 发送成功并获得有效 `message_id` 时，会回调 `NapCatAdapter._on_message_sent()` 合成自身 `MessageEvent`（`actor_id == account_id`）回流到 `EventBus`，保证即使平台未推送 `message_sent`，下游也能统一感知自身发言。
+2. `NapCatAdapter` 调用 `parse_chat()` 将报文转为不可变 `ChatEvent`（单条解析失败记录并跳过），包装为 `EventEnvelope(adapter_id=self.adapter_id, event=event)` 后通过 `EventBus.publish()` 非阻塞入队；另外，当出站 `NapCatMessageProvider.send_message()` 发送成功并获得有效 `message_id` 时，会回调 `NapCatAdapter._on_message_sent()` 合成自身 `MessageEvent`（`actor_id == account_id`）回流到 `EventBus`，与外部事件共用同一投递路径。
 3. `EventBus` 按入队顺序交给 `EventDispatcher.dispatch()`，按 `envelope.event.kind` 同步调用各订阅者并隔离异常。
-4. `actor_consumer` 按邮箱顺序将聊天、戳一戳和撤回事件交给 `Actor.handle()`。Actor 补全感知、展示正文，并按事件类型执行回复或回戳。
+4. `actor_consumer` 按邮箱顺序将聊天、戳一戳和撤回事件交给 `Actor.handle()`。每条有效事件独立入库，符合响应条件的会话登记到待响应字典。模型生成期间感知继续运行。
 
 ### 启动与逆序排空释放
 
 `Runtime.__init__` 依据 `RuntimeConfig` 装配核心组件，将同一份 `ResourceStore` 注入 `LLMManager`，并将 `providers_by_adapter` 共享给 `ActionRouter` 与 `Actor`。
 
-启动时依次拉起 `HistoryStore` → `EventBus` → 调用 `actor.start()`（`presence` 置为 `"online"`）→ 启动 `actor_consumer` → 启动并运行 `NapCatAdapter`。退出或异常时，`_shutdown()` 通过 `AsyncExitStack` 按依赖逆序执行 8 步清理（任一步失败仍继续执行后续步骤）：
+启动顺序为 History → EventBus → 感知消费者 → Actor 响应任务 → NapCat 连接。Runtime 同时观察连接和三个工作任务，工作任务意外结束时进入清理流程。
 
-1. `adapter.stop_accepting_events()`：停止向总线发布新上报，但保留 WebSocket 连接以继续接收在途 API 回包。
-2. `bus.stop()`：停止入队并在超时内（默认 5 秒）排空事件总线。
-3. `actor_consumer.stop()`：等待 Actor 邮箱及在途 LLM 回复处理并发送完毕。
-4. `actor.stop()`：在途对话结束后将 `ActorState` 重置为 `presence="offline"`、`activity="idle"`、`focus=None`。
-5. `history.close()`：关闭历史库。
-6. `adapter.stop()`：取消接收任务并关闭 NapCat WebSocket 连接。
-7. `llm.close()`：关闭 `LLMManager` 中的全部 `AsyncOpenAI` 客户端。
-8. `resources.close()`：清空已登记资源、归零内存配额并关闭 `httpx.AsyncClient`。
-
-> `actor.stop()` 排在 `actor_consumer.stop()` 之后，确保在途模型请求执行期间 `ActorState` 仍准确反映 `chatting` 与当前 `Focus`；`resources.close()` 排在最后，确保排空期间在途请求仍可读取已登记资源。
+1. 停止接受新的平台上报，保留 WebSocket 回包和已成功发送的自身反馈发布。
+2. 先等待总线和感知邮箱处理完已接收的外部事件，再排空当前响应和已登记的会话。此阶段共用 60 秒期限，超时取消响应任务。排空期间总线和感知消费者仍然运行。
+3. 响应任务退出后依次排空并停止 EventBus 和感知消费者，各自等待上限为 5 秒。
+4. 重置 Actor 状态，依次释放 History、Adapter 连接、LLM 和 ResourceStore。清理通过 `AsyncExitStack` 组织，单步失败仍继续后续释放。
 
 ## Actor 最小架构与感知/行为闭环
 
 ### Actor 感知与行为闭环
 
-R2 阶段引入最小 `Actor`（`src/lunia/actor/actor.py`、`state.py`），负责运行时的聊天回复、回戳和感知展示。
+Actor 维护单一主要活动和焦点。感知其他会话时保留当前 Focus，实际开始响应时才切换。
 
 - **最小角色状态模型（`actor/state.py`）**：
   - `ActorIdentity(id, name)`：稳定的跨平台角色身份，独立于具体 Adapter 与 QQ 账号。
@@ -86,12 +80,14 @@ R2 阶段引入最小 `Actor`（`src/lunia/actor/actor.py`、`state.py`），负
   - `_should_respond()` 首先通过 `event.actor_id == event.account_id` 识别并跳过自身行为（包含 `message_sent` 上报及 `_on_message_sent` 内部回流），防止自激回复；随后校验来源 `adapter_id`、私聊白名单 `private_allowlist`（保留图片等非文本段、跳过全空白消息）与群聊关键词 `group_trigger`（对拼接的 `TextSegment` 做忽略大小写子串匹配）。
 - **提示词持有与行动链路**：
   - `_should_perceive()` 当前接受全部订阅事件。`resolve_event()` 补全后沿用原 `event_id` 写入 History，再由 `_should_respond()` 决定是否行动。
-  - `_chat()` 更新活动与焦点，按 Adapter、账号、会话类型和会话 ID 取得 `Context`。人格与感知协议分别通过 `PromptInjection` 注入 `ConvService.generate()`，回复正文经 `ActionRouter` 发送。
-  - `ActionRejectedError` 与其他未预期异常在 `Actor.handle()` 内捕获并记录日志，确保单条事件故障不中断消费循环。
+  - 同一会话的多次触发更新同一条待响应记录，跨会话按首次登记顺序取出。Actor 通过 `Condition` 唤醒唯一响应任务。感知提交与“取走标记、同步 Context”共用快照锁，避免一次输入既进入当前请求又触发多余的下一轮。条件锁不跨越慢速感知，反馈等待可独立超时。
+  - 释放锁后，`_chat()` 将人格、感知、XMLite 说明注入 `ConvService.generate()`。XMLite 指令按顺序执行，Speech 和 Poke 交给 ActionRouter。新事件不改变在途请求，下次响应再同步。
+  - 单轮生成或执行失败时记录错误，已成功发送的消息仍须确认；不重放已执行行为。
 - **增量上下文与反馈**：
   - `Context` 首次从 History 倒序分页恢复近期轮次，此后只读取追加表中游标之后的事件。`rowid` 仅用于进程内同步，重启后重新定位。`format_actor_events()` 延续上一批末尾的时间与环境，保留每块的 `event_ids`。同批连续外部感知合并为 `user`，连续自身行为合并为 `assistant`，跨请求保留已提交消息。
   - 连续外部经历及其后的连续自身行为构成一轮。保留最近 `max_turns` 个完成轮次和未回应的尾部。裁剪后只补全新窗口首条的时间和环境。
-  - NapCat 返回有效消息 ID 时，发送结果和总线共享同一自身事件。Actor 在处理下一条来信前记录反馈，按会话和平台消息 ID 去重。自身行为在下一次同步时进入 Context。模型生成结果、工具中间消息和提示词不入史。
+  - Speech 发送后只收集有效反馈的消息 ID，后续指令无需等待入库。整轮结束后按会话和消息 ID 查询 History，未确认时等待感知通知再查，整轮共享 10 秒期限。超时会记录错误并终止响应任务，由 Runtime 清理，不补投、不重发。缺少反馈时记录警告，无法保证入库。
+  - 自身消息按会话及平台消息 ID 去重。Poke 和撤回依靠平台通知，自身 Poke 仅按信封 ID 去重。自身行为不触发响应。History 保留感知提交顺序，不按平台时间重排。模型原文、Intent 和提示词不入史。
 
 ### Resolver、Formatter 与 Actor 的分离关系
 
@@ -185,7 +181,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 | `HistoryStore` 与角色 `History` | **已实现** | Actor 持久化已感知事件，按会话增量组装和恢复 Context。 |
 | 深度注入、多模态按需感知、引用展开、时间感知 | **计划中（未实现）** | 均处于设计或待实现阶段，未进入生产代码。 |
 | 完整注意力/行为调度、主动取消与多平台演进 | **计划中（未实现）** | 当前仅支持被动取消传播（`aclosing`）与单会话最小过滤。 |
-| `Concerns` / `Decision` / `XMLite` / `Capability` / `Memory` / 游戏 | **研究中候选（未实现）** | 属于探索性研究方向，均未定型，不作为当前已承诺接口。 |
+| `Concerns` / `Decision` / `Capability` / `Memory` / 游戏 | **研究中候选（未实现）** | 属于探索性研究方向，均未定型，不作为当前已承诺接口。 |
 
 ## 已知限制、技术债与开放研究问题
 
@@ -193,7 +189,7 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 1. **上下文预算**：固定轮数无法限制单轮长度，尤其是长期没有回应的群聊。后续改用 Token 预算，超出时仍按完整轮次裁剪。
 2. **多模态尚未接入 `Actor` 主链路**：`Actor._chat()` 当前仅将 `format_actor_events()` 的文本结果（图片显示为 `[图片]`）发送给 `ConvService`；`FilePart` 在协议层仍抛出 `NotImplementedError`。
-3. **运行时入站串行消费**：尽管 `ConvService` 支持跨 `SessionKey` 并发，但 `Runtime` 将 `Actor.handle` 挂在单个 `actor_consumer` 邮箱上，目前跨会话事件仍按单邮箱顺序消费。
+3. **感知积压**：所有会话共用一个感知邮箱，名称补全和数据库延迟会影响后续感知。模型生成与感知并发，同一时刻只运行一次响应。
 4. **取消与反馈边界**：尚无主动取消或实时打断。已执行工具的外部副作用不会回滚。缺少有效消息 ID 时依赖平台自身事件上报。
 5. **资源访问安全边界与生命周期回收**：
    - `URLSource` 尚无 SSRF 防护（未拦截回环地址、内网 IP 段或非白名单域名），假定调用方仅传入可信 URL。
@@ -212,5 +208,5 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 5. **引用消息（`ReplySegment`）的有限递归展开**：如何通过历史存储或平台 API 获取被引用原消息、限制递归深度与字符预算，并防止循环引用或刷屏放大上下文。
 6. **多模态占位符及按需感知补全**：媒体段以占位符进入初筛后，触发观察的条件、感知摘要/详细理解的存储位置、同一资源在不同上下文下的复用与重新理解策略，以及历史图片的降级与回收。
 7. **`Concerns` 的长短期生命周期**：角色心中“惦记着的事”（短期跟进 vs 长期挂念）如何产生、更新、衰减、完成或失效，以及它与 `Focus`、日程和主动行为的边界。
-8. **`XMLite` 与 `Capability`**：结构化表达协议 `XMLite` 的定位与必要性，以及角色提出能力需求 → 审核授权 → 作用域与期限控制 → 撤销传播的完整 `Capability` 机制。
+8. **`XMLite` 与 `Capability`**：现有结构化表达协议 `XMLite` 的后续扩展，以及角色提出能力需求 → 审核授权 → 作用域与期限控制 → 撤销传播的完整 `Capability` 机制。
 9. **完整角色注意力与行为调度**：从单会话演进到同平台多会话与跨平台时，唯一主要活动仲裁、`Focus` 聚焦/扩散/收回规则、忙碌时的事件暂存与呼唤优先级、外部主动取消与补话打断仲裁。

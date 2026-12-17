@@ -77,9 +77,9 @@ Get-Content .\logs\lunia.log -Encoding UTF8 -Tail 50 -Wait
 运行 `lunia.core.runtime` 后：
 
 - `actor_consumer` 将聊天、戳一戳和撤回事件投递给 `Actor.handle()`，由 Actor 补全名称，并通过 `lunia.perception` 展示 `format_actor_event()` 的正文。
-- 通过过滤的消息由 `ConvService` 生成回复，成功发送时合成自身事件回流。通过过滤且目标为本账号的戳一戳由 Actor 经 `ActionRouter` 回发。
+- 通过过滤的消息及指向自身的外部戳一戳登记待响应会话。单个响应任务调用 `ConvService.generate()`，按 XMLite 输出执行文字消息和戳一戳。生成期间外部事件仍可入库。
 
-按 `Ctrl+C` 停止。`Runtime` 依次停收上报、排空总线与 Actor 邮箱、重置 Actor 状态，最后关闭 NapCat、LLM 与资源存储。
+按 `Ctrl+C` 停止。Runtime 停收外部上报，在总线和感知消费者仍运行时排空已登记响应，再停止投递与感知，重置角色状态并释放历史库、连接及模型资源。
 
 ## API 调用组织
 
@@ -129,7 +129,7 @@ Ruff 目标版本为 Python 3.14，行宽 88，排除 `ref/`。pytest 默认收�
 | 目录 / 文件 | 覆盖范围 |
 | --- | --- |
 | `tests/test_config.py` | `config.example.yaml` 与多 Provider/模型别名加载、默认生成参数校验、非法字段与缺失密钥错误脱敏、`main()` 缺失配置退出 |
-| `tests/actor/` | `Actor` 生命周期、`Activity` 与 `Focus` 跨轮保持与切换、自身事件过滤、私聊白名单与非文本消息、群关键词触发、私聊和群聊回戳、`PromptInjection` 传入与故障隔离 |
+| `tests/actor/` | `Actor` 生命周期、`Activity` 与 `Focus` 跨轮保持与切换、自身事件过滤、私聊白名单与非文本消息、群关键词触发、持续感知、触发合并、反馈确认、私聊和群聊戳一戳、`PromptInjection` 传入与故障隔离 |
 | `tests/formatters/` | `format_actor_event` 与 `format_chat_event` 的平台名称、位置前缀、角色视角（`你` / `自己`）、回复占位与撤回格式 |
 | `tests/adapters/napcat/` | 108 个分类 API 路由与参数、Parser（含 `message_sent` 与私聊戳一戳）、Provider（含 `NapCatConversationProvider` 与发送回流）及平台异常转换 |
 | `tests/core/` | Action 路由与执行、事件总线与消费、TTL/LRU 缓存，以及日志环境变量组合与异常路由 |

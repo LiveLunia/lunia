@@ -141,7 +141,8 @@ class HistoryStore:
             pass
 
     async def has_self_message(self, key: ConversationKey, message_id: str) -> bool:
-        async with self._require_db().execute(
+        # 单次提交查询和取行，超时取消时无需再异步等待游标关闭。
+        rows = await self._require_db().execute_fetchall(
             f"SELECT 1 FROM events WHERE {_MATCH} AND {_SELF} AND {_MESSAGE_ID} = ? LIMIT 1",
             (
                 key.adapter_id,
@@ -150,8 +151,8 @@ class HistoryStore:
                 key.conversation_id,
                 message_id,
             ),
-        ) as cursor:
-            return await cursor.fetchone() is not None
+        )
+        return bool(rows)
 
     async def conversation(
         self,

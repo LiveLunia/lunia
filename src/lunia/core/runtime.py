@@ -24,6 +24,7 @@ from lunia.tools.executor import ToolExecutor
 from lunia.tools.registry import ToolRegistry
 
 logger = get_logger(__name__)
+DRAIN_TIMEOUT = 60.0
 
 
 def _history_path(actor_id: str) -> Path:
@@ -80,6 +81,7 @@ class Runtime:
         # 实例能力由 ActionRouter 与 resolve_event 共用。
         providers_by_adapter: dict[str, AdapterProviders] = {}
         self.action_router = ActionRouter(providers_by_adapter)
+        self._adapters: list[NapCatAdapter] = []
         self.register_adapter(self.adapter)
 
         # 注册 LLMManager
@@ -137,18 +139,33 @@ class Runtime:
     def register_adapter(self, adapter: NapCatAdapter) -> None:
         """按 adapter_id 注册实例提供的能力。"""
         self.action_router.register(adapter.adapter_id, adapter.providers)
+        self._adapters.append(adapter)
 
     async def run(self) -> None:
         """启动运行时各组件，退出或异常时保证执行逆序清理。"""
         try:
             await self.history.start()
-            await self.bus.start()
-
-            self.actor.start()
-            self.actor_consumer.start()
+            delivery = await self.bus.start()
+            perception = self.actor_consumer.start()
+            response = self.actor.start()
 
             await self.adapter.start()
-            await self.adapter.run()
+            connection = asyncio.create_task(self.adapter.run())
+            try:
+                workers = {delivery: "EventBus", perception: "感知", response: "响应"}
+                done, _ = await asyncio.wait(
+                    [connection, *workers], return_when=asyncio.FIRST_COMPLETED
+                )
+                for worker, name in workers.items():
+                    if worker in done:
+                        if not worker.cancelled():
+                            worker.result()
+                        raise RuntimeError(f"{name}任务意外退出")
+                await connection
+            finally:
+                # 仅回收等待者，Adapter.run 用 shield 保留实际连接供排空使用。
+                connection.cancel()
+                await asyncio.gather(connection, return_exceptions=True)
         except BaseException as run_error:
             try:
                 await self._shutdown()
@@ -171,9 +188,23 @@ class Runtime:
             cleanup.push_async_callback(self.adapter.stop)
             cleanup.push_async_callback(self.history.close)
             cleanup.callback(self.actor.stop)
-            cleanup.push_async_callback(self.actor_consumer.stop)
+            cleanup.push_async_callback(self._stop_perception)
             cleanup.push_async_callback(self.bus.stop)
-            cleanup.callback(self.adapter.stop_accepting_events)
+            for adapter in self._adapters:
+                adapter.stop_accepting_events()
+
+            # 先登记所有已接收的外部触发。排空响应期间总线和感知仍处理自身回流。
+            try:
+                async with asyncio.timeout(DRAIN_TIMEOUT):
+                    await self.bus.queue.join()
+                    await self.actor_consumer.mailbox.join()
+                    await self.actor.drain()
+            finally:
+                await self.actor.cancel_responses()
+
+    async def _stop_perception(self) -> None:
+        async with asyncio.timeout(5):
+            await self.actor_consumer.stop()
 
 
 async def main() -> None:

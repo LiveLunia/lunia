@@ -15,21 +15,20 @@ from lunia.core.events.models import (
 )
 from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.providers import AdapterProviders
-from lunia.formatters.actor import format_actor_event
 from lunia.formatters.ui import format_display_name
 from lunia.harness.conversation import ConvService
 from lunia.harness.models import PromptInjection
-from lunia.llm.models import StreamEnd, StreamEvent, TextDelta
-from lunia.logging import PERCEPTION_LOGGER_NAME, get_logger, opt_in_debug_enabled
+from lunia.llm.models import Message, StreamEnd, StreamEvent, TextDelta
+from lunia.logging import get_logger, opt_in_debug_enabled
 from lunia.resolvers.conversation import ConversationResolver
-from lunia.resolvers.event import resolve_event
 from lunia.resolvers.username import UserNameResolver
 
 from .context import Context
+from .perception import perceive
 from .state import ActorIdentity, ActorState, Focus
 
 logger = get_logger(__name__)
-perception_logger = get_logger(PERCEPTION_LOGGER_NAME)
+FEEDBACK_TIMEOUT = 10.0
 
 
 class Actor:
@@ -73,7 +72,12 @@ class Actor:
         self._max_turns = max_turns
         self._contexts: dict[ConversationKey, Context] = {}
         self._perception_prompt = perception_prompt
-        self._lock = asyncio.Lock()
+        # Condition.wait 取消时会重新获取条件锁。慢速感知不能占住它，否则确认超时也会被阻塞。
+        self._snapshot_lock = asyncio.Lock()
+        self._condition = asyncio.Condition()
+        self._pending: dict[ConversationKey, EventEnvelope] = {}
+        self._worker: asyncio.Task[None] | None = None
+        self._closing = False
 
     def _build_injections(self) -> tuple[PromptInjection, ...]:
         """构建当前角色的提示词注入条目"""
@@ -95,6 +99,8 @@ class Actor:
     async def _chat(
         self,
         envelope: EventEnvelope,
+        messages: list[Message],
+        feedback: set[str],
     ) -> None:
         """按生成顺序处理完整的 XMLite 指令。"""
         event = envelope.event
@@ -114,9 +120,6 @@ class Actor:
         )
         self._state.focus = focus
 
-        if key not in self._contexts:
-            self._contexts[key] = Context(self._max_turns)
-        messages = await self._contexts[key].sync(self._history, key)
         parser = xmlite.XMLiteParser()
 
         def finish() -> None:
@@ -130,7 +133,7 @@ class Actor:
                 for item in parser.feed(delta.text):
                     match item:
                         case xmlite.Speech(text):
-                            await self._send_speech(focus, text)
+                            await self._send_speech(focus, text, feedback)
                         case xmlite.Intent(text):
                             logger.debug("XMLite 意图：%r", text)
                         case xmlite.Poke() | xmlite.PokeSelf():
@@ -150,7 +153,7 @@ class Actor:
             # 流中断时没有 StreamEnd；正常结束后再次清空不会重复产出诊断。
             finish()
 
-    async def _send_speech(self, focus: Focus, text: str) -> None:
+    async def _send_speech(self, focus: Focus, text: str, feedback: set[str]) -> None:
         sent = await self._actions.execute(
             SendMessage(
                 adapter_id=focus.adapter_id,
@@ -159,9 +162,12 @@ class Actor:
                 content=text,
             )
         )
-        # 同一信封也可能在邮箱后方排队，下一次生成前先确认这次经历。
         if isinstance(sent, SendMessageResult) and sent.feedback is not None:
-            await self._perceive(sent.feedback)
+            event = sent.feedback.event
+            if isinstance(event, MessageEvent):
+                feedback.add(event.payload.message_id)
+                return
+        logger.warning("Speech 缺少有效反馈信封，无法确认是否入库")
 
     async def _find_poke_target(self, key: ConversationKey, name: str) -> str | None:
         """按入库顺序倒查当前会话已感知的显示名称。"""
@@ -269,9 +275,34 @@ class Actor:
     def identity(self) -> ActorIdentity:
         return self._identity
 
-    def start(self) -> None:
-        """启动角色并置为在线状态。"""
+    def start(self) -> asyncio.Task[None]:
+        """启动唯一的响应任务，供 Runtime 观察异常退出。"""
+        if self._worker is not None:
+            raise RuntimeError("Actor 响应任务已启动")
+        self._closing = False
         self._state.presence = "online"
+        self._worker = asyncio.create_task(self._respond(), name="actor-response")
+        return self._worker
+
+    async def drain(self) -> None:
+        """外部触发已停止，完成在途生成和已登记的响应。"""
+        worker = self._worker
+        if worker is None:
+            return
+        try:
+            async with self._condition:
+                self._closing = True
+                self._condition.notify_all()
+            await worker
+        finally:
+            await self.cancel_responses()
+
+    async def cancel_responses(self) -> None:
+        """排空失败或被取消时也回收响应任务。"""
+        if self._worker is not None:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+            self._worker = None
 
     def stop(self) -> None:
         """停止角色，置为离线并重置活动与焦点。"""
@@ -283,55 +314,83 @@ class Actor:
         # 当前所有订阅的聊天事件都可感知，触发词和白名单只约束回应。
         return True
 
-    async def _perceive(self, envelope: EventEnvelope) -> EventEnvelope | None:
-        if not self._should_perceive(envelope):
-            return None
-        event = envelope.event
-        if isinstance(event, PokeEvent) and event.actor_id == event.account_id:
-            if await self._history.get(envelope.event_id) is not None:
-                return None
-        if isinstance(event, MessageEvent) and event.actor_id == event.account_id:
-            if await self._history.has_self_message(
-                ConversationKey.of(envelope), event.payload.message_id
-            ):
-                return None
-
-        resolved = await resolve_event(
-            envelope,
-            providers_by_adapter=self._providers_by_adapter,
-            user_resolver=self._user_resolver,
-            conversation_resolver=self._conversation_resolver,
-        )
-
-        await self._history.append(resolved)
-
-        perception = format_actor_event(resolved.event)
-
-        perception_logger.info("%s", perception)
-
-        return resolved
-
     async def handle(self, envelope: EventEnvelope) -> None:
-        # 与 Runtime 单邮箱一致，直接并发调用也不能交错更新角色状态和行为反馈。
-        async with self._lock:
-            resolved = await self._perceive(envelope)
-            if resolved is not None:
-                await self._respond(resolved)
-
-    async def _respond(self, resolved: EventEnvelope) -> None:
-        should_respond = self._should_respond(resolved)
-        logger.debug(
-            "Actor 响应判断 event_type=%s should_respond=%s",
-            resolved.event.kind,
-            should_respond,
-        )
-        if not should_respond:
+        """只完成感知和登记，不等待响应。"""
+        if not self._should_perceive(envelope):
             return
+        async with self._snapshot_lock:
+            resolved = await perceive(
+                envelope,
+                history=self._history,
+                providers_by_adapter=self._providers_by_adapter,
+                user_resolver=self._user_resolver,
+                conversation_resolver=self._conversation_resolver,
+            )
+            if resolved is None:
+                return
+            async with self._condition:
+                if isinstance(
+                    resolved.event, (MessageEvent, PokeEvent)
+                ) and self._should_respond(resolved):
+                    # 更新同一会话的触发信封，保留首次登记位置。
+                    self._pending[ConversationKey.of(resolved)] = resolved
+                self._condition.notify_all()
 
+    async def _respond(self) -> None:
+        while True:
+            async with self._condition:
+                await self._condition.wait_for(lambda: self._pending or self._closing)
+                if not self._pending:
+                    return
+            # 只有此任务取走待响应会话；等待快照锁时感知仍可合并触发。
+            async with self._snapshot_lock:
+                key = next(iter(self._pending))
+                envelope = self._pending.pop(key)
+                # 取走触发到建立快照之间，不能插入新的感知提交。
+                if key not in self._contexts:
+                    self._contexts[key] = Context(self._max_turns)
+                try:
+                    messages = await self._contexts[key].sync(self._history, key)
+                except Exception:
+                    logger.exception("Actor 同步上下文失败")
+                    continue
+
+            feedback: set[str] = set()
+            try:
+                await self._run_turn(envelope, messages, feedback)
+            except BaseException:
+                # 取消时仍核对已发送的消息，确认失败不能覆盖原始异常。
+                if feedback:
+                    try:
+                        await self._confirm_speech(key, feedback)
+                    except Exception as error:
+                        logger.error(
+                            "响应中断后确认反馈失败 error_type=%s", type(error).__name__
+                        )
+                raise
+            if feedback:
+                await self._confirm_speech(key, feedback)
+
+    async def _confirm_speech(self, key: ConversationKey, pending: set[str]) -> None:
+        """整轮共享一个等待期限。确认失败必须阻止下一次快照。"""
         try:
-            if isinstance(resolved.event, (MessageEvent, PokeEvent)):
-                await self._chat(resolved)
+            async with asyncio.timeout(FEEDBACK_TIMEOUT):
+                async with self._condition:
+                    while pending:
+                        for message_id in tuple(pending):
+                            if await self._history.has_self_message(key, message_id):
+                                pending.remove(message_id)
+                        if pending:
+                            await self._condition.wait()
+        except TimeoutError:
+            logger.error("Speech 入库确认超时，停止响应，未确认数量=%d", len(pending))
+            raise
 
+    async def _run_turn(
+        self, resolved: EventEnvelope, messages: list[Message], feedback: set[str]
+    ) -> None:
+        try:
+            await self._chat(resolved, messages, feedback)
         except ActionRejectedError:
             logger.error(
                 "Actor 行动被拒绝 event_type=%s",

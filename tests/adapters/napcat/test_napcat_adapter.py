@@ -10,11 +10,11 @@ from lunia.core.events.bus import EventBus
 
 
 @pytest.mark.parametrize("mode", ["unknown-account", "stopped", "bus-refused"])
-def test_adapter_can_send_when_own_event_cannot_be_delivered(
+def test_adapter_feedback_delivery_after_send(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str
 ) -> None:
     bus = Mock(spec=EventBus)
-    bus.publish.return_value = False
+    bus.publish.return_value = mode != "bus-refused"
     adapter = NapCatAdapter("offline", bus, "ws://unused.invalid", "test-token")
     call_api = AsyncMock(
         return_value={"status": "ok", "retcode": 0, "data": {"message_id": 42}},
@@ -33,9 +33,11 @@ def test_adapter_can_send_when_own_event_cannot_be_delivered(
 
     assert result == SendMessageResult("42")
     call_api.assert_awaited_once()
-    if mode == "bus-refused":
-        bus.publish.assert_called_once()
+    if mode != "unknown-account":
+        bus.publish.assert_called_once_with(result.feedback)
+        assert result.feedback is not None
+        if mode == "bus-refused":
+            assert result.feedback.event_id in caplog.text
     else:
         bus.publish.assert_not_called()
-        if mode == "unknown-account":
-            assert "自身发送事件创建失败：账号 ID 尚未获取" in caplog.messages
+        assert "自身发送事件创建失败：账号 ID 尚未获取" in caplog.messages

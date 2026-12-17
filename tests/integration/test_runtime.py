@@ -109,6 +109,8 @@ def test_napcat_events_reach_runtime_consumers(
 
     async def scenario() -> None:
         sent_before_end = []
+        first_done = asyncio.Event()
+        poke_done = asyncio.Event()
 
         async def response(text: str):
             if text == second_reply:
@@ -123,11 +125,16 @@ def test_napcat_events_reach_runtime_consumers(
                 )
             yield StreamEnd("offline-model", "stop" if text else "content_filter")
 
+            if text != second_reply:
+                first_done.set()
+
         async def poke_response():
             yield TextDelta(
                 "<poke>离线昵称</poke>" if is_group else "<intent>保持安静</intent>"
             )
             yield StreamEnd("offline-model", "stop")
+
+            poke_done.set()
 
         stream = Mock(
             side_effect=[
@@ -196,6 +203,7 @@ def test_napcat_events_reach_runtime_consumers(
                     "message": [{"type": "text", "data": {"text": text}}],
                 }
             )
+            await first_done.wait()
             poke_source.on_event(
                 {
                     **common,
@@ -206,6 +214,7 @@ def test_napcat_events_reach_runtime_consumers(
                     "sender_id": 2,
                 }
             )
+            await poke_done.wait()
             runtime.adapter.on_event(
                 {
                     **common,
@@ -224,6 +233,7 @@ def test_napcat_events_reach_runtime_consumers(
                 }
             )
 
+            await messages_observed.wait()
             source.on_event(
                 {
                     **common,
@@ -234,7 +244,6 @@ def test_napcat_events_reach_runtime_consumers(
                     "message": [{"type": "text", "data": {"text": "Lunia 已发送"}}],
                 }
             )
-            await messages_observed.wait()
 
         monkeypatch.setattr(NapCatClient, "run", receive_events)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
@@ -242,10 +251,12 @@ def test_napcat_events_reach_runtime_consumers(
         assert sent_before_end == replies
         assert [item.event.kind for item in received] == [
             "chat.message",
+            *([] if empty_first_reply else ["chat.message"]),
             "chat.poke",
             "chat.recall",
             "chat.message",
-            *(["chat.message"] * (1 + len(replies))),
+            "chat.message",
+            "chat.message",
         ]
         history = HistoryStore(Path("data/actors/offline-actor/history.db"))
         await history.start()
@@ -455,7 +466,8 @@ def test_runtime_drains_replies_before_closing_connection(
         runtime = Runtime(runtime_config)
         connected = asyncio.Event()
         generating = asyncio.Event()
-        bus_stopped = asyncio.Event()
+        input_stopped = asyncio.Event()
+        stop_input = runtime.adapter.stop_accepting_events
         release_reply = asyncio.Event()
         steps: list[str] = []
         stop_bus = runtime.bus.stop
@@ -479,6 +491,10 @@ def test_runtime_drains_replies_before_closing_connection(
                 "online", "chatting", Focus("offline-napcat", "private", "2")
             )
             assert await runtime.resources.read(resource.id) == image_data
+            if model.call_count == 2:
+                yield TextDelta("<intent>已收到补充</intent>")
+                yield StreamEnd("offline-model", "stop")
+                return
             yield TextDelta("<speech>排空期间回复</speech>")
             yield StreamEnd("offline-model", "stop")
 
@@ -492,16 +508,24 @@ def test_runtime_drains_replies_before_closing_connection(
             if action == "send_msg":
                 assert params["message"] == "排空期间回复"
                 steps.append("reply sent")
+                return {"status": "ok", "retcode": 0, "data": {"message_id": 55}}
             return {"status": "ok", "retcode": 0, "data": None}
+
+        def finish_input():
+            stop_input()
+            input_stopped.set()
 
         async def finish_bus() -> None:
             await stop_bus()
-            bus_stopped.set()
+            steps.append("bus stopped")
             if bus_close_fails:
                 raise RuntimeError("总线关闭失败")
 
         async def finish_history() -> None:
             assert runtime.actor_consumer._task is None
+            assert [
+                row.event.payload.message_id for row in await runtime.history.recent()
+            ] == ["42", "43", "44", "55"]
             await close_history()
             steps.append("History closed")
 
@@ -518,6 +542,7 @@ def test_runtime_drains_replies_before_closing_connection(
         model = Mock(side_effect=stream)
         monkeypatch.setattr(OpenAICompatibleClient, "stream", model)
         monkeypatch.setattr(runtime.bus, "stop", finish_bus)
+        monkeypatch.setattr(runtime.adapter, "stop_accepting_events", finish_input)
         monkeypatch.setattr(runtime.history, "close", finish_history)
         monkeypatch.setattr(runtime.llm, "close", finish_llm)
         monkeypatch.setattr(runtime.resources, "close", finish_resources)
@@ -535,23 +560,29 @@ def test_runtime_drains_replies_before_closing_connection(
                 await connected.wait()
                 runtime.adapter.on_event(event)
                 await generating.wait()
+                runtime.adapter.on_event({**event, "message_id": 43})
+                runtime.adapter.on_event({**event, "message_id": 44})
                 task.cancel()
-                await bus_stopped.wait()
+                await input_stopped.wait()
                 assert steps == []
                 # 模拟关闭输入后、连接仍开着时到达的新上报。
-                runtime.adapter.on_event({**event, "message_id": 43})
+                runtime.adapter.on_event({**event, "message_id": 45})
                 release_reply.set()
                 with pytest.raises(asyncio.CancelledError):
                     await task
 
             assert steps == [
                 "reply sent",
+                "bus stopped",
                 "History closed",
                 "NapCat closed",
                 "LLM closed",
                 "resources closed",
             ]
-            model.assert_called_once()
+            assert model.call_count == 2
+            snapshot = model.call_args_list[1].kwargs["messages"]
+            assert snapshot[-1].role == "assistant"
+            assert "排空期间回复" in snapshot[-1].content[0].text
             assert runtime.actor._state == ActorState()
             assert asyncio.all_tasks() == {asyncio.current_task()}
         finally:
@@ -567,3 +598,71 @@ def test_runtime_drains_replies_before_closing_connection(
 
     if bus_close_fails:
         assert "Runtime 退出清理失败" in caplog.messages
+
+
+@pytest.mark.parametrize("failure", ["feedback", "drain"])
+def test_runtime_observes_worker_and_drain_timeouts(
+    runtime_config, monkeypatch, caplog, failure
+):
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        streaming = asyncio.Event()
+        closed = asyncio.Event()
+        publish = runtime.bus.publish
+        sent = []
+
+        async def connection(client):
+            runtime.adapter.on_event(
+                {
+                    "post_type": "message",
+                    "self_id": 1,
+                    "user_id": 2,
+                    "time": 123,
+                    "message_id": 42,
+                    "message": [{"type": "text", "data": {"text": "hello"}}],
+                }
+            )
+            await streaming.wait()
+            if failure == "feedback":
+                await asyncio.Future()
+
+        async def stream(**kwargs):
+            streaming.set()
+            try:
+                if failure == "drain":
+                    await asyncio.Future()
+                yield TextDelta("<speech>仅发一次</speech>")
+                yield StreamEnd("offline-model", "stop")
+            finally:
+                closed.set()
+
+        def reject_feedback(envelope):
+            if envelope.event.actor_id == envelope.event.account_id:
+                return False
+            return publish(envelope)
+
+        async def call_api(client, action, params, **kwargs):
+            if action == "send_msg":
+                sent.append(params["message"])
+            return {"status": "ok", "retcode": 0, "data": {"message_id": 51}}
+
+        monkeypatch.setattr(NapCatClient, "run", connection)
+        monkeypatch.setattr(NapCatClient, "call_api", call_api)
+        monkeypatch.setattr(OpenAICompatibleClient, "stream", Mock(side_effect=stream))
+        monkeypatch.setattr(runtime.bus, "publish", reject_feedback)
+        monkeypatch.setattr("lunia.actor.actor.FEEDBACK_TIMEOUT", 0.05)
+        monkeypatch.setattr("lunia.core.runtime.DRAIN_TIMEOUT", 0.5)
+        async with asyncio.timeout(3):
+            with pytest.raises(TimeoutError):
+                await runtime.run()
+        assert closed.is_set()
+        assert runtime.actor._worker is None
+        assert runtime.actor_consumer._task is None
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+        if failure == "feedback":
+            assert sent == ["仅发一次"]
+            assert "未进入 EventBus" in caplog.text and "入库确认超时" in caplog.text
+        else:
+            assert not sent
+
+    asyncio.run(scenario())
