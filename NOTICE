@@ -1,0 +1,79 @@
+Lunia
+Copyright 2026 Minaiice
+
+========================================================================
+Third-Party Font Notices (Embedded in Architecture Diagram SVGs)
+========================================================================
+
+The architecture diagram SVG files under docs/assets/architecture/
+(overview.svg, interaction.svg, perception.svg) were exported with
+@excalidraw/excalidraw v0.18.1 and embed subsetted WOFF2 font data via
+inline CSS @font-face declarations.
+
+These embedded font subsets remain subject to their respective
+open-source licenses listed below and are not relicensed under the
+Apache License, Version 2.0. Complete license texts are provided in the
+licenses/ directory.
+
+------------------------------------------------------------------------
+Xiaolai (Xiaolai SC)
+------------------------------------------------------------------------
+- Upstream repository: https://github.com/lxgw/kose-font
+- Upstream release: https://github.com/lxgw/kose-font/releases/tag/v3.110
+- Distribution source: @excalidraw/excalidraw v0.18.1
+  (https://github.com/excalidraw/excalidraw/tree/v0.18.1/packages/excalidraw/fonts/Xiaolai)
+- Actual version embedded: Xiaolai SC Version 3.11 (upstream release
+  v3.110, 2020-12-05; modified and WOFF2-split by Excalidraw for CJK
+  glyph coverage, then subsetted per SVG on export)
+- Copyright:
+    Copyright 2020-2024 LXGW (https://github.com/lxgw/kose-font)
+    Copyright 2014 Nozomi Seto (https://ja.osdn.net/projects/setofont/)
+    (Embedded WOFF2 name table: Copyright © 2020 LXGW;
+    Original designer: Nozomi Seto 瀬戸のぞみ)
+- License: SIL Open Font License, Version 1.1 (OFL-1.1)
+- Reserved Font Name(s): None declared
+- Full license text: licenses/OFL-1.1-Xiaolai.txt
+
+------------------------------------------------------------------------
+Comic Shanns (Comic Shanns Regular / Comic Shanns Mono derivative)
+------------------------------------------------------------------------
+- Upstream repositories:
+    Original font: https://github.com/shannpersand/comic-shanns
+    Monospace fork: https://github.com/jesusmgg/comic-shanns-mono
+    Additional glyphs (Ł, ł): https://github.com/kaBeech/serious-shanns
+- Distribution source: @excalidraw/excalidraw v0.18.1
+  (https://github.com/excalidraw/excalidraw/tree/v0.18.1/packages/excalidraw/fonts/ComicShanns)
+- Actual version embedded: 1.3.0 (FontForge 2.0 : Comic Shanns Regular :
+  17-10-2024; derived from comic-shanns-mono v1.3.0 and subsequent
+  commits, adapted and WOFF2-split by Excalidraw in PR #8641, then
+  subsetted per SVG on export)
+- Copyright:
+    Copyright (c) 2018 Shannon Miwa
+    Copyright (c) 2023 Jesus Gonzalez
+    Copyright (c) 2023 Rodrigo Batista de Moraes
+    Copyright (c) 2024 Fini Jastrow
+    Copyright (c) 2024 Kyle Beechly
+- License: MIT License
+- Full license text: licenses/MIT-ComicShanns.txt
+
+------------------------------------------------------------------------
+Excalifont
+------------------------------------------------------------------------
+Note: Also embedded in docs/assets/architecture/*.svg because
+Excalidraw's hand-drawn font stack (Excalifont, Xiaolai) uses
+Excalifont for Latin characters, digits, and punctuation while falling
+back to Xiaolai for CJK characters.
+
+- Upstream source:
+    https://github.com/excalidraw/excalidraw/tree/v0.18.1/packages/excalidraw/fonts/Excalifont
+    https://plus.excalidraw.com/excalifont
+- Actual version embedded: Version 1.000 (Glyphs 3.2 (3227); bundled in
+  @excalidraw/excalidraw v0.18.1, based on Virgil by Your Own Font
+  Foundry with modifications by Ján Filípek / DizajnDesign, then
+  subsetted per SVG on export)
+- Copyright:
+    Copyright (c) 2024 by Excalidraw. All rights reserved.
+- License: SIL Open Font License, Version 1.1 (OFL-1.1)
+- Reserved Font Name(s): None declared in license header
+  (Font metadata notes: "Excalifont is a trademark of Excalidraw.")
+- Full license text: licenses/OFL-1.1-Excalifont.txt
