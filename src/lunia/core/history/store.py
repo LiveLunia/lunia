@@ -1,31 +1,23 @@
 """基于 SQLite 的持久化事件历史存储。"""
 
 import asyncio
+import json
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import aiosqlite
 
 from lunia.core.events.codec import decode_event, encode_event
 from lunia.core.events.models import EventEnvelope, parse_event_id
+from lunia.core.identity import ConversationKey as ConversationKey
 
 
 @dataclass(frozen=True, slots=True)
-class ConversationKey:
-    adapter_id: str | None
-    account_id: str
-    conversation_type: str
-    conversation_id: str
-
-    @classmethod
-    def of(cls, envelope: EventEnvelope) -> ConversationKey:
-        event = envelope.event
-        return cls(
-            envelope.adapter_id,
-            event.account_id,
-            event.conversation_type,
-            event.conversation_id,
-        )
+class MessageLookup:
+    status: Literal["found", "missing", "recalled", "ambiguous"]
+    envelope: EventEnvelope | None = None
 
 
 # 表只追加，索引末尾隐含的 rowid 即进程内同步游标。旧库直接建立表达式索引。
@@ -37,6 +29,8 @@ json_extract(data, '$.event.conversation_id')
 """
 _MATCH = f"({_SCOPE}) IS (?, ?, ?, ?)"
 _MESSAGE_ID = "json_extract(data, '$.event.payload.message_id')"
+_RESOURCE_ID = "json_extract(data, '$.event.payload.resource_id')"
+_OBSERVATION = "json_extract(data, '$.event.kind') = 'actor.observation'"
 _SELF = "json_extract(data, '$.event.actor_id') = json_extract(data, '$.event.account_id') AND json_extract(data, '$.event.kind') = 'chat.message'"
 
 _SCHEMA = f"""
@@ -54,8 +48,20 @@ CREATE INDEX IF NOT EXISTS idx_events_category_created_at
 ON events (category, created_at, event_id);
 
 CREATE INDEX IF NOT EXISTS idx_events_conversation ON events ({_SCOPE});
+CREATE INDEX IF NOT EXISTS idx_events_message ON events ({_SCOPE}, {_MESSAGE_ID});
+CREATE INDEX IF NOT EXISTS idx_events_account_message ON events (
+    json_extract(data, '$.adapter_id'), json_extract(data, '$.event.account_id'), {_MESSAGE_ID}
+);
 CREATE INDEX IF NOT EXISTS idx_events_self_message ON events ({_SCOPE}, {_MESSAGE_ID}) WHERE {_SELF};
+CREATE INDEX IF NOT EXISTS idx_events_observation ON events ({_SCOPE}, {_RESOURCE_ID}) WHERE {_OBSERVATION};
 """
+
+
+class HistoryUnavailable(RuntimeError):
+    """运行时无法使用共享历史存储。"""
+
+
+HISTORY_FAILURES = (HistoryUnavailable, sqlite3.Error)
 
 
 class HistoryStore:
@@ -72,7 +78,7 @@ class HistoryStore:
 
     def _require_db(self) -> aiosqlite.Connection:
         if self._db is None:
-            raise RuntimeError("HistoryStore is not started")
+            raise HistoryUnavailable("HistoryStore is not started")
 
         return self._db
 
@@ -140,6 +146,115 @@ class HistoryStore:
         ):
             pass
 
+    async def lookup_message(
+        self,
+        key: ConversationKey,
+        message_id: str,
+        *,
+        through: int | None = None,
+        body: bool = True,
+    ) -> MessageLookup:
+        """同会话撤回优先。仅检查状态时不取回正文。"""
+        db = self._require_db()
+        params = (
+            key.adapter_id,
+            key.account_id,
+            key.conversation_type,
+            key.conversation_id,
+            message_id,
+            through,
+            through,
+        )
+        where = f"{_MATCH} AND {_MESSAGE_ID} = ? AND (? IS NULL OR rowid <= ?)"
+        if await db.execute_fetchall(
+            f"SELECT 1 FROM events WHERE {where} AND json_extract(data, '$.event.kind') = 'chat.recall' LIMIT 1",
+            params,
+        ):
+            return MessageLookup("recalled")
+        column = "data" if body else "1"
+        rows = list(
+            await db.execute_fetchall(
+                f"SELECT {column} FROM events WHERE {where} AND json_extract(data, '$.event.kind') = 'chat.message' ORDER BY rowid LIMIT 2",
+                params,
+            )
+        )
+        if not rows:
+            return MessageLookup("missing")
+        if len(rows) > 1:
+            return MessageLookup("ambiguous")
+        return MessageLookup("found", decode_event(rows[0][0]) if body else None)
+
+    async def recall_positions(
+        self, key: ConversationKey, ids: set[str], *, through: int
+    ) -> dict[str, int]:
+        """指定消息首次撤回的入库位置，与当前 History 快照一致。"""
+        if not ids:
+            return {}
+        rows = await self._require_db().execute_fetchall(
+            f"""SELECT {_MESSAGE_ID}, MIN(rowid) FROM events
+            WHERE {_MATCH} AND {_MESSAGE_ID} IN (SELECT value FROM json_each(?))
+            AND json_extract(data,'$.event.kind')='chat.recall' AND rowid<=?
+            GROUP BY {_MESSAGE_ID}""",
+            (
+                key.adapter_id,
+                key.account_id,
+                key.conversation_type,
+                key.conversation_id,
+                json.dumps(sorted(ids)),
+                through,
+            ),
+        )
+        return {mid: pos for mid, pos in rows}
+
+    async def message_positions(
+        self, key: ConversationKey, mid: str, *, through: int, before: int
+    ) -> tuple[int | None, int | None]:
+        """返回唯一原消息和指定位置前最后一条已确认角色发言的入库位置。"""
+        scope = (
+            key.adapter_id,
+            key.account_id,
+            key.conversation_type,
+            key.conversation_id,
+        )
+        rows = await self._require_db().execute_fetchall(
+            f"""SELECT
+            (SELECT min(rowid) FROM events WHERE {_MATCH} AND {_MESSAGE_ID}=? AND rowid<=?
+             AND json_extract(data,'$.event.kind')='chat.message' HAVING count(*)=1),
+            (SELECT max(rowid) FROM events WHERE {_MATCH} AND {_SELF} AND rowid<?
+             AND json_type(data,'$.lunia_sent')='true' AND trim({_MESSAGE_ID})!='')""",
+            (*scope, mid, through, *scope, before),
+        )
+        ((original, last),) = rows
+        return original, last
+
+    async def unique_sent_private_message(
+        self, adapter_id: str, account_id: str, message_id: str
+    ) -> EventEnvelope | None:
+        """没有对端字段时，先排除账号范围内全部冲突和已有撤回，再核对来源。"""
+        if not adapter_id or not account_id or not message_id.strip():
+            return None
+        rows = list(
+            await self._require_db().execute_fetchall(
+                f"""SELECT data FROM events WHERE json_extract(data, '$.adapter_id') = ?
+            AND json_extract(data, '$.event.account_id') = ? AND {_MESSAGE_ID} = ?
+            AND json_extract(data, '$.event.kind') IN ('chat.message', 'chat.recall')
+            LIMIT 2""",
+                (adapter_id, account_id, message_id),
+            )
+        )
+        if len(rows) != 1:
+            return None
+        envelope = decode_event(rows[0][0])
+        event = envelope.event
+        if (
+            not envelope.is_lunia_message
+            or event.conversation_type != "private"
+            or not event.conversation_id
+            or event.conversation_id == account_id
+        ):
+            return None
+        return envelope
+
     async def has_self_message(self, key: ConversationKey, message_id: str) -> bool:
         # 单次提交查询和取行，超时取消时无需再异步等待游标关闭。
         rows = await self._require_db().execute_fetchall(
@@ -153,6 +268,40 @@ class HistoryStore:
             ),
         )
         return bool(rows)
+
+    async def latest_observations(
+        self, key: ConversationKey, resource_ids: set[str], *, through: int
+    ) -> dict[str, str]:
+        rows = await self._require_db().execute_fetchall(
+            f"""
+            SELECT ids.value, (
+                SELECT json_extract(data, '$.event.payload.description')
+                FROM events
+                WHERE {_MATCH} AND {_OBSERVATION} AND {_RESOURCE_ID} = ids.value
+                  AND rowid <= ?
+                ORDER BY rowid DESC LIMIT 1
+            )
+            FROM json_each(?) AS ids
+            """,
+            (
+                key.adapter_id,
+                key.account_id,
+                key.conversation_type,
+                key.conversation_id,
+                through,
+                json.dumps(sorted(resource_ids)),
+            ),
+        )
+        return {
+            rid: description for rid, description in rows if description is not None
+        }
+
+    async def cursor(self) -> int:
+        """仅追加的事件表当前已提交上界，供锁外组装快照。"""
+        rows = await self._require_db().execute_fetchall(
+            "SELECT coalesce(max(rowid),0) FROM events"
+        )
+        return next(iter(rows))[0]
 
     async def conversation(
         self,
@@ -169,18 +318,20 @@ class HistoryStore:
             key.conversation_id,
         )
         sql = f"SELECT rowid, data FROM events WHERE {_MATCH}"
+        if before is not None:
+            sql += " AND rowid < ?"
+            params += (before,)
         if after is not None:
             sql += " AND rowid > ? ORDER BY rowid"
             params += (after,)
         else:
-            if before is not None:
-                sql += " AND rowid < ?"
-                params += (before,)
             sql += " ORDER BY rowid DESC LIMIT 100"
         async with self._require_db().execute(sql, params) as cursor:
             return [(seq, decode_event(data)) for seq, data in await cursor.fetchall()]
 
-    async def get(self, event_id: str) -> EventEnvelope | None:
+    async def get(
+        self, event_id: str, *, through: int | None = None
+    ) -> EventEnvelope | None:
         """按 event_id 查询单条事件信封，不存在时返回 None；ID 非法时抛出 ValueError。"""
         db = self._require_db()
 
@@ -189,9 +340,9 @@ class HistoryStore:
         async with db.execute(
             """
             SELECT data FROM events
-            WHERE event_id = ?
+            WHERE event_id = ? AND (? IS NULL OR rowid <= ?)
             """,
-            (uid,),
+            (uid, through, through),
         ) as cursor:
             row = await cursor.fetchone()
 

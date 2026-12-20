@@ -4,6 +4,10 @@ from typing import Literal
 type Role = Literal["system", "user", "assistant", "tool"]
 
 
+class ImageInputError(Exception):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class TextPart:
     """纯文本内容片段。"""

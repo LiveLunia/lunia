@@ -1,13 +1,19 @@
 import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import yaml
 from yaml.error import MarkedYAMLError
 
+from lunia.actor.forwards import DEFAULT_FORWARDS, ForwardConfig
+from lunia.actor.pacing import DEFAULT_PACING, PacingConfig
+from lunia.actor.quotes import DEFAULT_QUOTES, QuoteConfig
+from lunia.harness.injection import resolve_injections
+from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
 
 
@@ -36,6 +42,10 @@ class ActorConfig:
     private_allowlist: tuple[str, ...]
     group_trigger: str
     perception_prompt: str = ""
+    injections: tuple[PromptInjection, ...] = ()
+    pacing: PacingConfig = DEFAULT_PACING
+    quotes: QuoteConfig = DEFAULT_QUOTES
+    forwards: ForwardConfig = DEFAULT_FORWARDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +75,70 @@ def _positive_int(value: object, path: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ConfigError(f"{path} 必须是正整数")
     return value
+
+
+def _load_forwards(value: object) -> ForwardConfig:
+    data = _mapping(value, "actor.forwards")
+
+    def limit(key: str, default: int) -> int:
+        return _positive_int(data.get(key, default), f"actor.forwards.{key}")
+
+    return ForwardConfig(
+        max_depth=limit("max_depth", DEFAULT_FORWARDS.max_depth),
+        max_nodes=limit("max_nodes", DEFAULT_FORWARDS.max_nodes),
+        max_chars=limit("max_chars", DEFAULT_FORWARDS.max_chars),
+    )
+
+
+def _load_quotes(value: object) -> QuoteConfig:
+    data = _mapping(value, "actor.quotes")
+
+    def limit(key: str, default: int) -> int:
+        return _positive_int(data.get(key, default), f"actor.quotes.{key}")
+
+    return QuoteConfig(
+        max_depth=limit("max_depth", DEFAULT_QUOTES.max_depth),
+        max_chars_per_level=limit(
+            "max_chars_per_level", DEFAULT_QUOTES.max_chars_per_level
+        ),
+        max_total_chars=limit("max_total_chars", DEFAULT_QUOTES.max_total_chars),
+        max_dereferences=limit("max_dereferences", DEFAULT_QUOTES.max_dereferences),
+    )
+
+
+def _load_pacing(value: object) -> PacingConfig:
+    data = _mapping(value, "actor.pacing")
+    defaults = DEFAULT_PACING
+    enabled = data.get("enabled", defaults.enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError("actor.pacing.enabled 必须是布尔值")
+
+    def number(key: str, default: float) -> float:
+        raw = data.get(key, default)
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, int | float)
+            or not 0 <= raw <= sys.float_info.max
+        ):
+            raise ConfigError(f"actor.pacing.{key} 必须是非负有限数值")
+        return float(raw)
+
+    config = PacingConfig(
+        enabled=enabled,
+        first_delay=number("first_delay", defaults.first_delay),
+        base_delay=number("base_delay", defaults.base_delay),
+        chars_per_minute=number("chars_per_minute", defaults.chars_per_minute),
+        jitter=number("jitter", defaults.jitter),
+        min_delay=number("min_delay", defaults.min_delay),
+        max_delay=number("max_delay", defaults.max_delay),
+    )
+    if config.chars_per_minute == 0:
+        raise ConfigError("actor.pacing.chars_per_minute 必须是正数")
+    if config.jitter > 1:
+        raise ConfigError("actor.pacing.jitter 必须在 0 至 1 之间")
+    if 0 < config.max_delay < config.min_delay:
+        raise ConfigError("actor.pacing.max_delay 非零时不得小于 min_delay")
+    return config
 
 
 def _url(value: object, path: str, schemes: tuple[str, ...]) -> str:
@@ -155,6 +229,26 @@ def _load_models(
     return models
 
 
+def _load_injections(value: object) -> tuple[PromptInjection, ...]:
+    if not isinstance(value, list):
+        raise ConfigError("actor.injections 必须是列表")
+    injections = []
+    for index, raw in enumerate(value):
+        path = f"actor.injections[{index}]"
+        item = _mapping(raw, path)
+        if item.keys() - {"content", "key", "role", "position", "mode"}:
+            raise ConfigError(f"{path} 包含未知的注入参数")
+        _text(item.get("content"), f"{path}.content")
+        injection = PromptInjection(**cast(Mapping[str, Any], item))
+        # 这里只做单项校验，替换规则需等 Actor 合并基础提示词后再执行。
+        try:
+            resolve_injections((injection,))
+        except ValueError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
+        injections.append(injection)
+    return tuple(injections)
+
+
 def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
     """读取并校验 YAML 配置文件，返回只读的 RuntimeConfig。
 
@@ -210,6 +304,10 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
             name=_text(actor.get("name"), "actor.name"),
             system_prompt=_text(actor.get("system_prompt"), "actor.system_prompt"),
             xmlite_prompt=_text(actor.get("xmlite_prompt"), "actor.xmlite_prompt"),
+            injections=_load_injections(actor.get("injections", [])),
+            quotes=_load_quotes(actor.get("quotes", {})),
+            forwards=_load_forwards(actor.get("forwards", {})),
+            pacing=_load_pacing(actor.get("pacing", {})),
             chat_model=chat_model,
             private_allowlist=qq_ids,
             perception_prompt=_text(

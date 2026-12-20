@@ -1,25 +1,32 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from lunia.actor.quotes import Quote
+    from lunia.core.identity import MessageKey
 
 from lunia.core.events.models import (
     ChatEvent,
     EventEnvelope,
+    ImageSegment,
+    LuniaEvent,
     MessageEvent,
+    MessageSegment,
+    ObservationEvent,
     PokeEvent,
     RecallEvent,
 )
+from lunia.core.providers.message import ForwardNode
 
 from .models import PerceptionBlock
-from .ui import (
-    format_display_name,
-    format_location,
-    format_segments,
-)
+from .segments import format_display_name, format_segments
+from .ui import format_location
 
 _TIME_GAP_MS = 30 * 60 * 1000
 
 
-def _format_actor_name(event: ChatEvent) -> str:
+def _format_actor_name(event: LuniaEvent) -> str:
     if event.actor_id == event.account_id:
         return "你"
 
@@ -169,8 +176,82 @@ def _location_key(envelope: EventEnvelope) -> tuple:
     )
 
 
+def _body_lines(
+    segments: Sequence[MessageSegment],
+    indices: Mapping[str, int] | None,
+    notes: Mapping[int, str],
+    replies: Mapping[int, str],
+) -> list[str]:
+    lines: list[str] = []
+    start = 0
+    for i in sorted(notes.keys() | replies.keys()):
+        if i in notes and any(isinstance(s, ImageSegment) for s in segments[start:i]):
+            lines.extend(
+                format_segments(
+                    tuple(segments[start:i]), resource_indices=indices
+                ).split("\n")
+            )
+            start = i
+        end = i if i in replies else i + 1
+        if start < end:
+            lines.extend(
+                format_segments(
+                    tuple(segments[start:end]), resource_indices=indices
+                ).split("\n")
+            )
+        if i in replies:
+            lines.extend(replies[i].split("\n"))
+        else:
+            lines.extend(f"[我的感知] {notes[i]}".split("\n"))
+        start = i + 1
+    if start < len(segments):
+        lines.extend(
+            format_segments(tuple(segments[start:]), resource_indices=indices).split(
+                "\n"
+            )
+        )
+    return lines
+
+
+def format_quote(
+    quote: Quote,
+    numbers: Mapping[MessageKey, int],
+    resources: Mapping[str, int],
+    *,
+    direct: bool = False,
+) -> str:
+    if quote.key is None:
+        return {
+            "recalled": "[引用消息已撤回]",
+            "cycle": "[循环引用]",
+            "unavailable": "[引用消息不可用]",
+        }[quote.status]
+    index = numbers[quote.key]
+    if quote.event is None:
+        return f"[引用消息 m{index}]"
+    replies = {
+        i: format_quote(child, numbers, resources) for i, child in quote.replies.items()
+    }
+    lines = _body_lines(quote.segments, resources, quote.notes, replies)
+    if quote.retained:
+        lines.append("[该消息已撤回]")
+    if quote.truncated:
+        lines.append("[已截断]")
+    header = f"[m{index}] {_format_actor_name(quote.event)}:"
+    if lines and 0 not in replies:
+        header += " " + lines.pop(0)
+    if direct:
+        return "\n".join([header, *("    " + line for line in lines)])
+    return "\n".join("│ " + line for line in [header, *lines])
+
+
 def _format_message_group(
     group: list[EventEnvelope],
+    message_indices: Mapping[str, int],
+    resource_indices: Mapping[str, int] | None,
+    notes: Mapping[str, Mapping[int, str]] | None,
+    quotes: Mapping[str, Mapping[int, str]] | None,
+    retained: set[str] | None,
 ) -> str:
     actor = _format_actor_name(group[0].event)
     lines = [f"{actor}:"]
@@ -181,13 +262,20 @@ def _format_message_group(
         if not isinstance(event, MessageEvent):
             raise TypeError("Expected a message event")
 
-        content = format_segments(event.payload.segments)
-        parts = content.split("\n")
-
-        lines.append(f"  · {parts[0]}")
-
-        for part in parts[1:]:
-            lines.append(f"    {part}")
+        replies = quotes.get(envelope.event_id, {}) if quotes else {}
+        parts = _body_lines(
+            event.payload.segments,
+            resource_indices,
+            notes.get(envelope.event_id, {}) if notes else {},
+            replies,
+        )
+        header = f"  [m{message_indices[envelope.event_id]}]"
+        if parts and 0 not in replies:
+            header += " " + parts.pop(0)
+        lines.append(header)
+        lines.extend(f"    {part}" for part in parts)
+        if retained and envelope.event_id in retained:
+            lines.append("    [该消息已撤回]")
 
     return "\n".join(lines)
 
@@ -195,14 +283,21 @@ def _format_message_group(
 def format_actor_events(
     envelopes: Sequence[EventEnvelope],
     *,
+    message_indices: Mapping[str, int],
     timezone: tzinfo = UTC,
     previous: EventEnvelope | None = None,
+    resource_indices: Mapping[str, int] | None = None,
+    notes: Mapping[str, Mapping[int, str]] | None = None,
+    quotes: Mapping[str, Mapping[int, str]] | None = None,
+    retained: set[str] | None = None,
 ) -> list[PerceptionBlock]:
     blocks: list[PerceptionBlock] = []
 
     for group in _group_events(envelopes, timezone):
         first = group[0]
         event = first.event
+        if isinstance(event, ObservationEvent):
+            continue
         parts: list[str] = []
 
         # 时间标记
@@ -220,8 +315,12 @@ def format_actor_events(
             parts.append(format_location(event))
 
         # 感知正文
+        message_body = None
         if isinstance(event, MessageEvent):
-            parts.append(_format_message_group(group))
+            message_body = _format_message_group(
+                group, message_indices, resource_indices, notes, quotes, retained
+            )
+            parts.append(message_body)
         else:
             parts.append(_format_behavior(event))
 
@@ -230,9 +329,40 @@ def format_actor_events(
                 content="\n\n".join(parts),
                 event_ids=tuple(envelope.event_id for envelope in group),
                 is_self=(event.actor_id == event.account_id),
+                message_body=message_body,
             )
         )
 
         previous = group[-1]
 
     return blocks
+
+
+def format_forward(
+    index: int,
+    nodes: tuple[ForwardNode, ...],
+    indices: Mapping[str, int],
+    notes: Mapping[str, str],
+    note_budget: int,
+) -> str:
+    lines = [f"[合并转发 #{index}]"]
+    for i, node in enumerate(nodes):
+        if i:
+            lines.append("  │")
+        lines.append(f"  │ {node.sender}:")
+        for segment in node.segments:
+            body = format_segments((segment,), resource_indices=indices)
+            lines.extend("  │   " + line for line in body.splitlines())
+            if (
+                isinstance(segment, ImageSegment)
+                and segment.resource_id
+                and (note := notes.get(segment.resource_id))
+            ):
+                if len(note) > note_budget:
+                    note = note[:note_budget] + "…"
+                note_budget = max(0, note_budget - len(note))
+                lines.extend(
+                    "  │     " + line for line in f"[我的感知] {note}".splitlines()
+                )
+    lines.append("[合并转发结束]")
+    return "\n".join(lines)

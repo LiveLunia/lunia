@@ -2,8 +2,10 @@ from dataclasses import replace
 
 from lunia.core.cache import UserNameCache
 from lunia.core.events.models import (
+    AtSegment,
     ChatEvent,
     ConversationType,
+    MessageEvent,
     Platform,
     PokeEvent,
     RecallEvent,
@@ -46,17 +48,30 @@ class UserNameResolver:
 
         空字段写入 `""` 作负缓存；回写前复检缓存，避免覆盖并发期间学到的新名称。
         """
-        user_id = event.actor_id
-        if user_id is None:
-            return
+        if event.actor_id:
+            await self._fetch(event, provider, event.actor_id)
+        if isinstance(event, MessageEvent) and event.conversation_type == "group":
+            targets = dict.fromkeys(
+                s.target_id
+                for s in event.payload.segments
+                if isinstance(s, AtSegment) and s.target_id and s.target_id != "all"
+            )
+            for target in list(targets)[:10]:
+                if target != event.actor_id:
+                    await self._fetch(event, provider, target)
+
+    async def _fetch(
+        self, event: ChatEvent, provider: UserProvider, user_id: str
+    ) -> None:
 
         key = make_user_name_key(event, user_id)
         if key is None:
             return
 
-        self._cache.update(
-            key, nickname=event.actor_name or None, alias=event.actor_alias
-        )
+        if user_id == event.actor_id:
+            self._cache.update(
+                key, nickname=event.actor_name or None, alias=event.actor_alias
+            )
         names = self._cache.get(key)
         if (
             names is not None
@@ -124,6 +139,22 @@ class UserNameResolver:
                     actor_name=actor_names["nickname"] or None,
                     actor_alias=actor_names["alias"] or None,
                 )
+
+        if isinstance(event, MessageEvent):
+            segments = list(event.payload.segments)
+            for i, segment in enumerate(segments):
+                if isinstance(segment, AtSegment) and segment.target_id != "all":
+                    nickname, card = self._get_names(event, segment.target_id) or (
+                        None,
+                        None,
+                    )
+                    if card or nickname:
+                        segments[i] = replace(segment, display_name=card or nickname)
+            if tuple(segments) == event.payload.segments:
+                return event
+            return replace(
+                event, payload=replace(event.payload, segments=tuple(segments))
+            )
 
         if isinstance(event, PokeEvent):
             payload = event.payload

@@ -74,21 +74,22 @@ def test_unmatched_replace_appends(key: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry",
+    "options",
     [
-        PromptInjection("bad", role="tool"),
-        PromptInjection("bad", mode="prepend"),
-        PromptInjection("bad", position="system"),
-        PromptInjection("bad", position=-1),
-        PromptInjection("bad", position=False),
-        PromptInjection("bad", position=1.0),
-        PromptInjection("bad", key="all"),
-        PromptInjection("bad", key=1),
-        PromptInjection("bad", mode="replace"),
-        PromptInjection("bad", mode="replace", key=1),
+        dict(role="tool"),
+        dict(mode="prepend"),
+        dict(position="system"),
+        dict(position=-1),
+        dict(position=False),
+        dict(position=1.0),
+        dict(key="all"),
+        dict(key=1),
+        dict(mode="replace"),
+        dict(mode="replace", key=1),
     ],
 )
-def test_invalid_injection(entry: PromptInjection) -> None:
+def test_invalid_injection(options) -> None:
+    entry = PromptInjection("bad", **options)
     with pytest.raises(ValueError):
         inject_messages([], (entry,))
 

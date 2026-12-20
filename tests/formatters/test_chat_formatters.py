@@ -69,9 +69,7 @@ def test_message_formats_platform_location_and_placeholders(
         conversation_name=conversation_name,
     )
 
-    assert_format(
-        event, location, "(小明)群名片: \n↳ [引用消息, 尚未展开]\n看这里[图片]"
-    )
+    assert_format(event, location, "(小明)群名片: [引用消息] 看这里[图片]")
 
 
 def test_message_shows_self_and_falls_back_to_unknown_user() -> None:
@@ -146,7 +144,7 @@ BASE_MS = int(datetime(2026, 1, 1, 15, 45, tzinfo=UTC).timestamp() * 1000)
 LOCATION = "[QQ][群聊 | 夜谈群]"
 HEADER = f"—— 2026-01-01 15:45 ——\n\n{LOCATION}\n\n"
 TEXT = replace(MESSAGE, payload=MessagePayload("42", (TextSegment("你好"),)))
-BODY = "(小明)群名片:\n  · 你好"
+BODY = "(小明)群名片:\n  [m1] 你好"
 
 
 def envelope(event: ChatEvent, offset_ms: int = 0, sequence: int = 0) -> EventEnvelope:
@@ -154,12 +152,19 @@ def envelope(event: ChatEvent, offset_ms: int = 0, sequence: int = 0) -> EventEn
     return EventEnvelope(event, "main", f"evt_{ms:012x}70008000{sequence:012x}")
 
 
+def render(events, *, first=1, **kwargs):
+    numbers = {e.event_id: 1 for e in events}
+    if events:
+        numbers[events[0].event_id] = first
+    return format_actor_events(events, message_indices=numbers, **kwargs)
+
+
 def assert_behavior_block(event: PokeEvent | RecallEvent, content: str) -> None:
     message = replace(TEXT, actor_id=event.actor_id)
     before = envelope(message)
     behavior = envelope(event, 1)
     after = envelope(message, 2)
-    first, middle, last = format_actor_events([before, behavior, after])
+    first, middle, last = render([before, behavior, after])
     assert first.event_ids == (before.event_id,)
     assert middle == PerceptionBlock(
         content, (behavior.event_id,), event.actor_id == "1"
@@ -169,11 +174,9 @@ def assert_behavior_block(event: PokeEvent | RecallEvent, content: str) -> None:
 
 
 def test_empty_and_single_event() -> None:
-    assert format_actor_events([]) == []
+    assert render([]) == []
     item = envelope(TEXT)
-    assert format_actor_events((item,)) == [
-        PerceptionBlock(HEADER + BODY, (item.event_id,), False)
-    ]
+    assert render((item,)) == [PerceptionBlock(HEADER + BODY, (item.event_id,), False)]
 
 
 def test_multiline_messages_preserve_input_order_and_provenance() -> None:
@@ -192,15 +195,16 @@ def test_multiline_messages_preserve_input_order_and_provenance() -> None:
     ids = [item.event_id for item in events]
     expected = [
         PerceptionBlock(
-            HEADER + "(小明)群名片:\n  · 第一行\n    第二行\n    \n    末行\n  · 你好",
+            HEADER
+            + "(小明)群名片:\n  [m2333] 第一行\n    第二行\n    \n    末行\n  [m1] 你好",
             (ids[0], ids[1]),
             False,
         ),
-        PerceptionBlock("你:\n  · 你好\n  · 你好", (ids[2], ids[3]), True),
+        PerceptionBlock("你:\n  [m1] 你好\n  [m1] 你好", (ids[2], ids[3]), True),
         PerceptionBlock(BODY, (ids[4],), False),
     ]
-    assert format_actor_events(events) == expected
-    assert format_actor_events(events) == expected
+    assert render(events, first=2333) == expected
+    assert render(events, first=2333) == expected
     assert events == original
 
 
@@ -213,7 +217,7 @@ def test_display_name_alone_never_merges_speakers(
 ) -> None:
     first = envelope(replace(TEXT, actor_id=first_id))
     second = envelope(replace(TEXT, actor_id=next_id), 1)
-    assert format_actor_events([first, second]) == [
+    assert render([first, second]) == [
         PerceptionBlock(HEADER + BODY, (first.event_id,), False),
         PerceptionBlock(BODY, (second.event_id,), False),
     ]
@@ -233,7 +237,7 @@ def test_location_change_repeats_header_even_when_names_match(
     second: EventEnvelope, location: str
 ) -> None:
     first = envelope(TEXT)
-    assert format_actor_events([first, second]) == [
+    assert render([first, second]) == [
         PerceptionBlock(HEADER + BODY, (first.event_id,), False),
         PerceptionBlock(f"{location}\n\n{BODY}", (second.event_id,), False),
     ]
@@ -245,12 +249,12 @@ def test_gap_is_measured_from_last_event_in_previous_block(gap_ms: int) -> None:
     second = envelope(TEXT, 1_799_999)
     third = envelope(TEXT, 1_800_000)
     fourth = envelope(TEXT, 1_800_000 + gap_ms)
-    assert format_actor_events([fourth], previous=third) == [
+    assert render([fourth], previous=third) == [
         PerceptionBlock("—— 16:45 ——\n\n" + BODY, (fourth.event_id,), False),
     ]
-    assert format_actor_events([first, second, third, fourth]) == [
+    assert render([first, second, third, fourth]) == [
         PerceptionBlock(
-            HEADER + BODY + "\n  · 你好\n  · 你好",
+            HEADER + BODY + "\n  [m1] 你好\n  [m1] 你好",
             (first.event_id, second.event_id, third.event_id),
             False,
         ),
@@ -262,12 +266,12 @@ def test_midnight_uses_supplied_timezone_for_grouping_and_markers() -> None:
     first = envelope(TEXT)
     second = envelope(TEXT, 15 * 60_000)
     events = [first, second]
-    assert format_actor_events(events) == [
+    assert render(events) == [
         PerceptionBlock(
-            HEADER + BODY + "\n  · 你好", (first.event_id, second.event_id), False
+            HEADER + BODY + "\n  [m1] 你好", (first.event_id, second.event_id), False
         )
     ]
-    assert format_actor_events(events, timezone=timezone(timedelta(hours=8))) == [
+    assert render(events, timezone=timezone(timedelta(hours=8))) == [
         PerceptionBlock(
             f"—— 2026-01-01 23:45 ——\n\n{LOCATION}\n\n{BODY}", (first.event_id,), False
         ),

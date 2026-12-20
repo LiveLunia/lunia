@@ -451,3 +451,33 @@ def test_conversation_resolver_queries_provider_again_after_expiry(
         provider.get_conversation_name.await_args_list
         == [call(conversation_type="group", conversation_id="10")] * 2
     )
+
+
+@pytest.mark.parametrize("card,name", [("名片", "名片"), (None, "昵称")])
+def test_group_mentions_use_scoped_names(card, name):
+    from lunia.core.events.models import AtSegment
+    from lunia.formatters.ui import format_segments
+
+    resolver = UserNameResolver(UserNameCache())
+    event = replace(
+        _group_message(),
+        actor_name="发送者",
+        actor_alias="发送者",
+        payload=MessagePayload(
+            "42", (AtSegment("7"), AtSegment("7"), AtSegment("all"))
+        ),
+    )
+    provider = AsyncMock(spec=UserProvider)
+    provider.get_user_name.return_value = ("昵称", card)
+    asyncio.run(resolver.fetch_missing(event, provider))
+    asyncio.run(resolver.fetch_missing(event, provider))
+    provider.get_user_name.assert_awaited_once_with(
+        conversation_type="group", conversation_id="10", user_id="7"
+    )
+    result = resolver.resolve(event)
+    assert isinstance(result, MessageEvent)
+    assert result.payload.segments[0] == AtSegment("7", name)
+    assert (
+        format_segments(result.payload.segments).strip() == f"@{name} @{name} @全体成员"
+    )
+    assert "@7 " in format_segments(event.payload.segments)

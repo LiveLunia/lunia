@@ -2,9 +2,12 @@ import asyncio
 from pathlib import Path
 
 import pytest
+import yaml
 
+from lunia.actor.pacing import PacingConfig
 from lunia.config import ConfigError, load_config
 from lunia.core.runtime import main
+from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
@@ -31,15 +34,169 @@ def test_load_example(config_file: Path) -> None:
     assert config.models == {"chat": ModelConfig("deepseek", "deepseek-flash")}
     assert config.max_turns == 20
     assert config.actor.id == "columbula"
+    assert config.actor.pacing == PacingConfig(enabled=True)
     assert config.actor.name == "小鸽子"
     assert config.actor.system_prompt.startswith("你是小鸽子")
-    for tag in ("<speech>", "<intent>", "<poke/>", "<poke>", "<pokeself/>"):
+    assert config.actor.injections == ()
+    for tag in (
+        "<speech>",
+        "<at>Minai</at>",
+        "<reply>m23</reply>",
+        "<recall>m24</recall>",
+        "<intent>",
+        "<poke/>",
+        "<poke>",
+        "<pokeself/>",
+        "<perceive>#1</perceive>",
+        "<observation>",
+    ):
         assert tag in config.actor.xmlite_prompt
+    assert "[原消息已撤回]" in config.actor.perception_prompt
+    assert "立即结束本次生成" in config.actor.xmlite_prompt
+    assert "不会结束生成" in config.actor.xmlite_prompt
+    assert "不要猜测图片内容" in config.actor.xmlite_prompt
     assert config.actor.chat_model == "chat"
     assert config.actor.private_allowlist == ("YOUR_QQ_ID",)
     assert config.actor.group_trigger == "lunia"
     assert TEST_TOKEN not in repr(config)
     assert TEST_KEY not in repr(config)
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, PacingConfig()),
+        ({"enabled": False, "first_delay": 3}, PacingConfig(first_delay=3)),
+        (
+            {"min_delay": 2, "max_delay": 2, "jitter": 1},
+            PacingConfig(min_delay=2, max_delay=2, jitter=1),
+        ),
+        (
+            {"min_delay": 1, "jitter": 0, "chars_per_minute": 0.5},
+            PacingConfig(min_delay=1, jitter=0, chars_per_minute=0.5),
+        ),
+    ],
+)
+def test_pacing_config(config_file, settings, expected):
+    data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    del data["actor"]["pacing"]
+    if settings:
+        data["actor"]["pacing"] = settings
+    config_file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_config(config_file).actor.pacing == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("enabled", 1),
+        ("first_delay", -1),
+        ("base_delay", float("inf")),
+        ("chars_per_minute", 0),
+        ("chars_per_minute", -1),
+        ("chars_per_minute", True),
+        ("chars_per_minute", float("inf")),
+        ("jitter", -0.1),
+        ("jitter", 1.1),
+        ("jitter", float("nan")),
+        ("min_delay", "1"),
+        ("max_delay", 0.5),
+    ],
+)
+def test_invalid_pacing_config(config_file, key, value):
+    data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    data["actor"]["pacing"] = {"min_delay": 1, key: value}
+    config_file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=f"actor.pacing.{key}"):
+        load_config(config_file)
+
+
+@pytest.mark.parametrize(
+    "field", ["max_depth", "max_chars_per_level", "max_total_chars", "max_dereferences"]
+)
+def test_quote_limits(config_file, field):
+    data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    assert (
+        getattr(load_config(config_file).actor.quotes, field)
+        == data["actor"]["quotes"][field]
+    )
+    data["actor"]["quotes"][field] = 0
+    config_file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=f"actor.quotes.{field}"):
+        load_config(config_file)
+
+
+def test_xmlite_reminder_uses_configured_protocol(config_file: Path) -> None:
+    template = config_file.read_text(encoding="utf-8")
+    enabled = template.replace("injections: []", "injections:").replace(
+        "\n        # ", "\n        "
+    )
+    config_file.write_text(enabled, encoding="utf-8")
+    actor = load_config(config_file).actor
+    (reminder,) = actor.injections
+    assert reminder.key == "xmlite_reminder" and reminder.position == 0
+    assert "当前可用" in reminder.content and "<" not in reminder.content
+    assert actor.xmlite_prompt.count("<perceive>") == 2
+    assert "<perceive>m37</perceive>" in actor.xmlite_prompt
+    assert actor.xmlite_prompt.count("<observation>") == 1
+
+
+def test_optional_injections(config_file: Path) -> None:
+    template = config_file.read_text(encoding="utf-8")
+    config_file.write_text(template.replace("injections: []", ""), encoding="utf-8")
+    assert load_config(config_file).actor.injections == ()
+
+    config_file.write_text(
+        template.replace(
+            "injections: []",
+            """injections:
+        - content: first
+        - content: tail
+          key: hint
+          position: 0
+        - content: next
+          key: hint
+          position: 0
+          mode: replace
+        - content: earlier
+          role: user
+          position: 1""",
+        ),
+        encoding="utf-8",
+    )
+    assert load_config(config_file).actor.injections == (
+        PromptInjection("first"),
+        PromptInjection("tail", key="hint", position=0),
+        PromptInjection("next", key="hint", position=0, mode="replace"),
+        PromptInjection("earlier", role="user", position=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "null",
+        "{}",
+        "[bad]",
+        "[{}]",
+        "[{content: '  '}]",
+        "[{content: ok, enabled: true}]",
+        "[{content: ok, role: tool}]",
+        "[{content: ok, position: false}]",
+        "[{content: ok, position: -1}]",
+        "[{content: ok, mode: replace}]",
+        "[{content: ok, key: all}]",
+    ],
+)
+def test_invalid_injections(config_file: Path, value: str) -> None:
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace(
+            "injections: []", f"injections: {value}"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match=r"actor\.injections"):
+        load_config(config_file)
 
 
 def test_multiple_providers_and_model_aliases(
@@ -149,3 +306,15 @@ def test_main_reports_missing_config(
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match=r"找不到 config\.yaml.*config\.example\.yaml"):
         asyncio.run(main())
+
+
+@pytest.mark.parametrize("field", ["max_depth", "max_nodes", "max_chars"])
+def test_forward_limits(config_file, field):
+    data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    configured = data["actor"].pop("forwards")
+    config_file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert getattr(load_config(config_file).actor.forwards, field) == configured[field]
+    data["actor"]["forwards"] = {field: False}
+    config_file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=f"actor.forwards.{field}"):
+        load_config(config_file)

@@ -96,7 +96,10 @@ def test_llm_manager_routes_model(
     asyncio.run(scenario())
 
     factory.assert_called_once_with(
-        base_url="https://api.deepseek.com", api_key="test-key", resources=resources
+        base_url="https://api.deepseek.com",
+        api_key="test-key",
+        resources=resources,
+        provider="deepseek",
     )
     client.close.assert_awaited_once()
 
@@ -215,7 +218,7 @@ def test_chat_completions_request_and_error_propagation(
     error_type: type[BaseException] | None,
     error_message: str | None,
 ) -> None:
-    monkeypatch.setenv("LUNIA_DEBUG", "1")
+    monkeypatch.setenv("LUNIA_LLM_RAW", "1")
     caplog.set_level("DEBUG", logger="lunia.llm.protocols.openai")
     requests: list[httpx2.Request] = []
     response_text = " 离线回复\n"
@@ -378,32 +381,31 @@ def test_chat_completions_request_and_error_propagation(
     (request,) = requests
     logs = [r for r in caplog.records if r.name == "lunia.llm.protocols.openai"]
     assert "test-key" not in "".join(r.getMessage() for r in logs)
-    assert logs[0].levelname == "DEBUG"
     header, payload = logs[0].getMessage().split("\n", 1)
-    assert "model=deepseek-flash max_tokens=128" in header
+    assert (
+        "model=deepseek-flash" in header
+        and "max_tokens=128" in header
+        and "provider=deepseek" in header
+    )
     expected_messages = [
         {"role": "system", "content": "你是 Lunia"},
         {"role": "assistant", "content": "你好！"},
         {"role": "user", "content": "请\n继续"},
     ]
-    assert json.loads(payload) == {"messages": expected_messages}
-    if outcome == "no_choices":
-        assert logs[1].getMessage() == (
-            "LLM 响应 response_model=offline-model-version choices=[]"
-        )
-    elif outcome not in {"network", "rejected", "cancelled"}:
-        assert logs[1].levelname == "DEBUG"
-        header, body = logs[1].getMessage().split("\n", 1)
-        assert header == (
-            f"LLM 响应 response_model=offline-model-version finish_reason={finish_reason}"
-        )
-        assert json.loads(body) == response_message
+    assert (
+        payload
+        == "  [1] system\n你是 Lunia\n  [2] assistant\n你好！\n  [3] user\n请\n继续"
+    )
+    summary = logs[-1].getMessage()
+    assert summary.startswith("LLM COMPLETE") and "elapsed=" in summary
     if error_type is None:
-        assert logs[2].levelname == "INFO"
-        assert (
-            "response_model=offline-model-version usage=Usage(input_tokens=7, "
-            "output_tokens=4, total_tokens=11) elapsed=" in logs[2].getMessage()
-        )
+        assert f"finish_reason={finish_reason}" in summary
+        assert "response_model=offline-model-version" in summary
+        assert "input_tokens=7 output_tokens=4 total_tokens=11" in summary
+        if response_content:
+            assert response_content in logs[1].getMessage()
+    else:
+        assert "status=complete" not in summary
     assert request.url.path == "/chat/completions"
     assert json.loads(request.content) == {
         "model": "deepseek-flash",
@@ -417,7 +419,7 @@ def test_tool_call_round_trip_preserves_wire_payload_and_debug_logs(
     caplog: pytest.LogCaptureFixture,
     resources: ResourceStore,
 ) -> None:
-    monkeypatch.setenv("LUNIA_DEBUG", "1")
+    monkeypatch.setenv("LUNIA_LLM_RAW", "1")
     logger = "lunia.llm.protocols.openai"
     caplog.set_level("DEBUG", logger=logger)
     api_key = "offline-secret"
@@ -544,20 +546,14 @@ def test_tool_call_round_trip_preserves_wire_payload_and_debug_logs(
     assert all(
         api_key not in entry and "authorization" not in entry.lower() for entry in logs
     )
-    assert [
-        json.loads(entry.split("\n", 1)[1])
-        for entry in logs
-        if entry.startswith("LLM 请求") and "\n" in entry
-    ] == expected_requests
-    assert [
-        (header, json.loads(body))
-        for entry in logs
-        if entry.startswith("LLM 响应")
-        for header, body in [entry.split("\n", 1)]
-    ] == [
-        ("LLM 响应 response_model=offline-version finish_reason=tool_calls", assistant),
-        ("LLM 响应 response_model=offline-version finish_reason=stop", final_message),
-    ]
+    requests_logged = [entry for entry in logs if entry.startswith("LLM RAW REQUEST")]
+    assert len(requests_logged) == 2
+    assert all("tool get_time 查询当前时间" in entry for entry in requests_logged)
+    assert "call call_time get_time" in requests_logged[1]
+    assert "tool_call_id=call_time" in requests_logged[1]
+    output = [entry for entry in logs if entry.startswith("LLM RAW RESPONSE")]
+    assert "我先查询时间" in output[0] and arguments in output[0]
+    assert "上海现在是上午九点" in output[1]
 
 
 _TOOL_CALL = ToolCall("call_1", "lookup", "{}")

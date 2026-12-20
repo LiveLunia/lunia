@@ -3,7 +3,7 @@ import base64
 import json
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -38,7 +38,8 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     tmp_path: Path,
     debug: bool,
 ) -> None:
-    monkeypatch.setenv("LUNIA_DEBUG", "1" if debug else "0")
+    monkeypatch.setenv("LUNIA_LLM_PROMPT_CONTEXT", "1" if debug else "0")
+    monkeypatch.setenv("LUNIA_LLM_OUTPUT", "1" if debug else "0")
     caplog.set_level("DEBUG", logger=LOGGER)
     path = tmp_path / "local image.png"
     path.write_bytes(b"local image")
@@ -73,14 +74,8 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
             remote = resources.register(URLSource(url), mime_type="image/webp")
             local = resources.register(FileSource(path), mime_type="image/png")
             memory = resources.register(BytesSource(data), mime_type="image/jpeg")
-            original_read = resources.read
-
-            async def read_image(resource_id: str) -> bytes:
-                assert resource_id in (local.id, memory.id), "Unexpected resource read"
-                return await original_read(resource_id)
-
-            read = AsyncMock(side_effect=read_image)
-            monkeypatch.setattr(resources, "read", read)
+            download = AsyncMock(return_value=(b"webp", None))
+            monkeypatch.setattr(resources, "_read_url", download)
             sdk = AsyncOpenAI(
                 base_url="https://model.invalid",
                 api_key=key,
@@ -110,7 +105,7 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
                 assert response.message == Message(
                     "assistant", (TextPart(" 图片回复\n"),)
                 )
-                assert read.await_args_list == [call(local.id), call(memory.id)]
+                download.assert_awaited_once_with(url)
             finally:
                 await client.close()
             return remote.id, local.id, memory.id
@@ -123,7 +118,7 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     local_data_url = "data:image/png;base64,bG9jYWwgaW1hZ2U="
     expected_parts = [
         {"type": "text", "text": "第一张"},
-        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "image_url", "image_url": {"url": "data:image/webp;base64,d2VicA=="}},
         {"type": "text", "text": "然后比较\n"},
         {"type": "image_url", "image_url": {"url": local_data_url}},
         {
@@ -139,38 +134,19 @@ def test_multimodal_request_preserves_payload_and_limits_debug_preview(
     logs = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     if not debug:
         (summary,) = logs
-        assert summary.startswith(
-            "LLM 请求 model=vision-model response_model=vision-model"
-        )
-        assert "图片回复" not in summary
+        assert "model=vision-model" in summary and "图片回复" not in summary
         return
 
-    for resource_id, source, mime_type in (
-        (remote_id, "URLSource", "image/webp"),
-        (local_id, "FileSource", "image/png"),
-        (memory_id, "BytesSource", "image/jpeg"),
+    request_log, response_log, summary = logs
+    assert "[1] user" in request_log and "text: 第一张" in request_log
+    for rid, mime, size in (
+        (remote_id, "image/webp", 4),
+        (local_id, "image/png", 11),
+        (memory_id, "image/jpeg", 96),
     ):
-        assert (
-            f"LLM 图片 resource_id={resource_id} source={source} "
-            f"mime_type={mime_type!r}"
-        ) in logs
-
-    (request_log,) = [
-        entry for entry in logs if entry.startswith("LLM 请求 model=") and "\n" in entry
-    ]
-    for index, preview in (
-        (1, "[图片 URL 已隐藏]"),
-        (3, "[图片 Base64 已隐藏，长度=16]"),
-        (4, f"[图片 Base64 已隐藏，长度={len(encoded)}]"),
-    ):
-        expected_parts[index] = {"type": "image_url", "image_url": {"url": preview}}
-    assert json.loads(request_log.split("\n", 1)[1]) == {
-        "messages": [{"role": "user", "content": expected_parts}],
-    }
-    (response_log,) = [entry for entry in logs if entry.startswith("LLM 响应")]
-    header, body = response_log.split("\n", 1)
-    assert header == "LLM 响应 response_model=vision-model finish_reason=stop"
-    assert json.loads(body) == {"role": "assistant", "content": " 图片回复\n"}
+        assert f"image_url: resource_id={rid} mime={mime} bytes={size}" in request_log
+    assert " 图片回复\n" in response_log
+    assert "finish_reason=stop" in summary
     for private_value in (encoded[:64], "bG9jYWwgaW1hZ2U=", "private-token", str(path)):
         assert all(private_value not in entry for entry in logs)
     assert all(
@@ -439,3 +415,31 @@ def test_unavailable_content_is_rejected(
             await resources.close()
 
     asyncio.run(scenario())
+
+
+def test_input_size_measures_content_without_estimating_tokens():
+    from lunia.llm.protocols.trace import InputSize, measure_input
+
+    text = "│ [m2] 引用\n[合并转发 #1]\n[我的感知] 猫🐈"
+    payload = [
+        {"role": "system", "content": "规则"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,YQ=="},
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,YWE="},
+                },
+            ],
+        },
+        {"role": "assistant", "content": "ok"},
+    ]
+    full = "规则" + text + "ok"
+    assert measure_input(payload) == InputSize(
+        3, len(full), len(full.encode()), 2, 2, 3
+    )

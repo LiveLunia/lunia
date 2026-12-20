@@ -7,6 +7,7 @@ from typing import Any
 from .models import (
     AtSegment,
     EventEnvelope,
+    FaceSegment,
     ForwardSegment,
     ImageSegment,
     JsonSegment,
@@ -15,6 +16,8 @@ from .models import (
     MessageEvent,
     MessagePayload,
     MessageSegment,
+    ObservationEvent,
+    ObservationPayload,
     PokeEvent,
     PokePayload,
     RecallEvent,
@@ -28,6 +31,7 @@ from .models import (
 
 _SEGMENT_TYPES: dict[str, type[MessageSegment]] = {
     "text": TextSegment,
+    "face": FaceSegment,
     "at": AtSegment,
     "reply": ReplySegment,
     "image": ImageSegment,
@@ -114,10 +118,18 @@ def _decode_recall(data: dict[str, Any]) -> RecallEvent:
     return RecallEvent(**fields, payload=payload)
 
 
+def _decode_observation(data: dict[str, Any]) -> ObservationEvent:
+    fields = data.copy()
+    fields.pop("kind")
+    payload = ObservationPayload(**fields.pop("payload"))
+    return ObservationEvent(**fields, payload=payload)
+
+
 _EVENT_DECODERS: dict[str, Callable[[dict[str, Any]], LuniaEvent]] = {
     "chat.message": _decode_message,
     "chat.poke": _decode_poke,
     "chat.recall": _decode_recall,
+    "actor.observation": _decode_observation,
 }
 
 
@@ -137,6 +149,7 @@ def decode_event(data: str) -> EventEnvelope:
         event=decoder(event_data),
         adapter_id=fields["adapter_id"],
         event_id=fields["event_id"],
+        lunia_sent=fields.get("lunia_sent") is True,
     )
 
     if envelope.created_at != fields["created_at"]:

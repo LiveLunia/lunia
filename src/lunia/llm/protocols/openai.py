@@ -1,12 +1,10 @@
 import base64
-import json
-import logging
 import re
 from collections.abc import AsyncGenerator
-from time import perf_counter
 from typing import cast
 
-from openai import AsyncOpenAI, omit
+import httpx
+from openai import AsyncOpenAI, BadRequestError, UnprocessableEntityError, omit
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionContentPartImageParam,
@@ -25,6 +23,7 @@ from openai.types.shared import ReasoningEffort
 from lunia.llm.models import (
     ContentPart,
     FilePart,
+    ImageInputError,
     ImagePart,
     LLMResponse,
     Message,
@@ -39,104 +38,23 @@ from lunia.llm.models import (
     parts_to_text,
     to_text,
 )
-from lunia.logging import get_opt_in_debug_logger, opt_in_debug_enabled
-from lunia.resources.models import URLSource
 from lunia.resources.store import ResourceStore
 
-logger = get_opt_in_debug_logger(__name__)
-
-
-def _image_url_for_log(url: str) -> str:
-    """只保留图片地址类型与编码长度。"""
-    if url[:5].lower() != "data:":
-        return "[图片 URL 已隐藏]"
-    separator = url.find(",")
-    if separator != -1 and url[:separator].lower().endswith(";base64"):
-        return f"[图片 Base64 已隐藏，长度={len(url) - separator - 1}]"
-    return "[图片 Data URL 已隐藏]"
-
-
-def _messages_for_log(
-    payload: list[ChatCompletionMessageParam],
-) -> list[ChatCompletionMessageParam]:
-    """复制含图消息，将图片地址替换为日志摘要。"""
-    preview: list[ChatCompletionMessageParam] = []
-    for message in payload:
-        if message["role"] == "user" and not isinstance(message["content"], str):
-            parts: list[ChatCompletionContentPartParam] = []
-            for part in message["content"]:
-                if part["type"] == "image_url":
-                    image_url = part["image_url"].copy()
-                    image_url["url"] = _image_url_for_log(image_url["url"])
-                    part = part.copy()
-                    part["image_url"] = image_url
-                parts.append(part)
-            message = message.copy()
-            message["content"] = parts
-        preview.append(message)
-    return preview
-
-
-def _log_request(
-    model: str,
-    max_tokens: int | None,
-    payload: list[ChatCompletionMessageParam],
-    tools: list[ChatCompletionFunctionToolParam] | None,
-    *,
-    stream: bool = False,
-) -> None:
-    """记录按需调试的请求预览。"""
-    if not opt_in_debug_enabled() or not logger.isEnabledFor(logging.DEBUG):
-        return
-
-    preview: dict[str, object] = {"messages": _messages_for_log(payload)}
-    if tools is not None:
-        preview["tools"] = tools
-    if stream:
-        preview["stream"] = True
-        preview["stream_options"] = {"include_usage": True}
-    logger.debug(
-        "LLM 请求 model=%s max_tokens=%s\n%s",
-        model,
-        max_tokens,
-        json.dumps(preview, ensure_ascii=False, indent=2),
-    )
+from .trace import RequestLog
 
 
 async def to_image_url(
     part: ImagePart,
     resources: ResourceStore,
 ) -> str:
-    """将 ImagePart 解析为协议可用的图片 URL 或 Base64 Data URL。
-
-    URLSource 直接透传远程地址而不触发本地下载；FileSource / BytesSource
-    需具备合法 image/* MIME 类型，按需读取后编码为 data URL。
-    """
-    resource_id = part.resource_id
-    resource = resources.get(resource_id)
-    if opt_in_debug_enabled() and logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "LLM 图片 resource_id=%s source=%s mime_type=%r",
-            resource_id,
-            type(resource.source).__name__,
-            resource.mime_type,
-        )
-    match resource.source:
-        case URLSource(url=url):
-            return url
-
-    mime_type = resource.mime_type
-    if (
-        mime_type is None
-        or re.fullmatch(
-            r"image/[a-z0-9][a-z0-9!#$&^_.+-]*",
-            mime_type.partition(";")[0].rstrip(),
-            flags=re.IGNORECASE | re.ASCII,
-        )
-        is None
+    """所有图片通过资源配额检查后再编码，避免上游重新下载未校验的内容。"""
+    data, mime_type = await resources.read_image(part.resource_id)
+    if not mime_type or not re.fullmatch(
+        r"image/[a-z0-9][a-z0-9!#$&^_.+-]*",
+        mime_type,
+        flags=re.IGNORECASE | re.ASCII,
     ):
         raise ValueError("Resource has no valid image MIME type")
-    data = await resources.read(resource_id)
     encoded = base64.b64encode(data).decode("ascii")
 
     return f"data:{mime_type};base64,{encoded}"
@@ -364,7 +282,10 @@ class OpenAICompatibleClient:
         base_url: str,
         api_key: str,
         resources: ResourceStore,
+        provider: str = "openai-compatible",
     ) -> None:
+        self._provider = provider
+        self._secret = api_key
         self._client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -389,67 +310,58 @@ class OpenAICompatibleClient:
         """
         payload = await to_openai_messages(messages, self._resources)
         tool_payload = to_openai_tools(tools) if tools else None
-        _log_request(model, max_tokens, payload, tool_payload)
-        started = perf_counter()
-        response = await self._client.chat.completions.create(
-            model=model,
-            messages=payload,
-            max_tokens=max_tokens if max_tokens is not None else omit,
-            temperature=temperature if temperature is not None else omit,
-            reasoning_effort=cast(ReasoningEffort, reasoning_effort)
-            if reasoning_effort is not None
-            else omit,
-            tools=tool_payload if tool_payload is not None else omit,
-        )
-        elapsed = perf_counter() - started
-
-        if not response.choices:
-            logger.debug("LLM 响应 response_model=%s choices=[]", response.model)
-            raise ValueError("LLM 未返回任何候选结果")
-
-        choice = response.choices[0]
-        if opt_in_debug_enabled() and logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                "LLM 响应 response_model=%s finish_reason=%s\n%s",
-                response.model,
-                choice.finish_reason,
-                json.dumps(
-                    choice.message.model_dump(
-                        include={"role", "content", "tool_calls", "function_call"},
-                        exclude_unset=True,
-                        warnings=False,
-                    ),
-                    ensure_ascii=False,
-                    indent=2,
-                ),
+        with RequestLog(model, self._provider, self._secret, stream=False) as log:
+            log.request(
+                payload,
+                messages,
+                tool_payload,
+                max_tokens,
+                temperature,
+                reasoning_effort,
             )
-        finish_reason = choice.finish_reason
-        if not isinstance(finish_reason, str) or not finish_reason.strip():
-            raise ValueError("LLM 未返回有效的 finish_reason")
-        message = from_openai_message(choice.message, finish_reason=finish_reason)
-
-        usage = None
-        if response.usage is not None:
-            usage = Usage(
-                input_tokens=response.usage.prompt_tokens,
-                output_tokens=response.usage.completion_tokens,
-                total_tokens=response.usage.total_tokens,
+            response = await self._client.chat.completions.create(
+                model=model,
+                messages=payload,
+                max_tokens=max_tokens if max_tokens is not None else omit,
+                temperature=temperature if temperature is not None else omit,
+                reasoning_effort=cast(ReasoningEffort, reasoning_effort)
+                if reasoning_effort is not None
+                else omit,
+                tools=tool_payload if tool_payload is not None else omit,
             )
+            log.model = response.model
+            if not response.choices:
+                raise ValueError("LLM 未返回任何候选结果")
 
-        logger.info(
-            "LLM 请求 model=%s response_model=%s usage=%s elapsed=%.3fs finish_reason=%s",
-            model,
-            response.model,
-            usage,
-            elapsed,
-            finish_reason,
-        )
-        return LLMResponse(
-            message=message,
-            model=response.model,
-            usage=usage,
-            finish_reason=finish_reason,
-        )
+            choice = response.choices[0]
+            log.reason = choice.finish_reason
+            if log.output:
+                log.delta(choice.message.content or "")
+                for index, call in enumerate(choice.message.tool_calls or ()):
+                    if call.type == "function":
+                        log.tool(
+                            index, call.id, call.function.name, call.function.arguments
+                        )
+            finish_reason = choice.finish_reason
+            if not isinstance(finish_reason, str) or not finish_reason.strip():
+                raise ValueError("LLM 未返回有效的 finish_reason")
+            message = from_openai_message(choice.message, finish_reason=finish_reason)
+
+            usage = None
+            if response.usage is not None:
+                usage = Usage(
+                    input_tokens=response.usage.prompt_tokens,
+                    output_tokens=response.usage.completion_tokens,
+                    total_tokens=response.usage.total_tokens,
+                )
+
+            log.usage = usage
+            return LLMResponse(
+                message=message,
+                model=response.model,
+                usage=usage,
+                finish_reason=finish_reason,
+            )
 
     async def stream(
         self,
@@ -468,96 +380,120 @@ class OpenAICompatibleClient:
         可选生成参数为 None 时同样通过 `omit` 省略。
         """
 
-        payload = await to_openai_messages(messages, self._resources)
+        has_image = any(
+            isinstance(part, ImagePart)
+            for message in messages
+            for part in message.content
+        )
+        try:
+            payload = await to_openai_messages(messages, self._resources)
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            if has_image:
+                raise ImageInputError("图片加载超时") from exc
+            raise
+        except (KeyError, OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+            if has_image:
+                raise ImageInputError("图片加载失败") from exc
+            raise
         tool_payload = to_openai_tools(tools) if tools else None
-        _log_request(model, max_tokens, payload, tool_payload, stream=True)
+        with RequestLog(model, self._provider, self._secret, stream=True) as log:
+            log.request(
+                payload,
+                messages,
+                tool_payload,
+                max_tokens,
+                temperature,
+                reasoning_effort,
+            )
+            try:
+                stream = await self._client.chat.completions.create(
+                    model=model,
+                    messages=payload,
+                    max_tokens=max_tokens if max_tokens is not None else omit,
+                    temperature=temperature if temperature is not None else omit,
+                    reasoning_effort=cast(ReasoningEffort, reasoning_effort)
+                    if reasoning_effort is not None
+                    else omit,
+                    tools=tool_payload if tool_payload is not None else omit,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+            except (BadRequestError, UnprocessableEntityError) as exc:
+                if has_image:
+                    raise ImageInputError(
+                        "服务拒绝了带图请求，当前模型可能不支持图片"
+                    ) from exc
+                raise
 
-        started = perf_counter()
-        stream = await self._client.chat.completions.create(
-            model=model,
-            messages=payload,
-            max_tokens=max_tokens if max_tokens is not None else omit,
-            temperature=temperature if temperature is not None else omit,
-            reasoning_effort=cast(ReasoningEffort, reasoning_effort)
-            if reasoning_effort is not None
-            else omit,
-            tools=tool_payload if tool_payload is not None else omit,
-            stream=True,
-            stream_options={"include_usage": True},
-        )
+            response_model = model
+            finish_reason: str | None = None
+            usage: Usage | None = None
+            # 绑定底层 SDK 流的生命周期，确保上层 aclose() 或取消时立即关闭 HTTP 连接。
+            async with stream:
+                async for chunk in stream:
+                    response_model = chunk.model or response_model
+                    log.model = response_model
 
-        response_model = model
-        finish_reason: str | None = None
-        usage: Usage | None = None
-        # 绑定底层 SDK 流的生命周期，确保上层 aclose() 或取消时立即关闭 HTTP 连接。
-        async with stream:
-            async for chunk in stream:
-                response_model = chunk.model or response_model
+                    if chunk.usage is not None:
+                        usage = log.usage = Usage(
+                            input_tokens=chunk.usage.prompt_tokens,
+                            output_tokens=chunk.usage.completion_tokens,
+                            total_tokens=chunk.usage.total_tokens,
+                        )
 
-                if chunk.usage is not None:
-                    usage = Usage(
-                        input_tokens=chunk.usage.prompt_tokens,
-                        output_tokens=chunk.usage.completion_tokens,
-                        total_tokens=chunk.usage.total_tokens,
-                    )
+                    if not chunk.choices:
+                        continue
 
-                if not chunk.choices:
-                    continue
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    reason = choice.finish_reason
+                    if delta is not None and delta.content:
+                        log.delta(delta.content)
 
-                choice = chunk.choices[0]
-                delta = choice.delta
-                reason = choice.finish_reason
+                    if reason == "function_call" or (
+                        delta is not None and delta.function_call is not None
+                    ):
+                        raise ValueError("不支持旧版工具调用协议")
 
-                if reason == "function_call" or (
-                    delta is not None and delta.function_call is not None
-                ):
-                    raise ValueError("不支持旧版工具调用协议")
+                    # 兼容 OpenAI 尾部 usage 分块：收到 finish_reason 后继续读完尾部 chunk，
+                    # 但禁止再次出现 finish_reason 或新的内容/工具增量。
+                    if finish_reason is not None:
+                        if reason is not None:
+                            raise ValueError("流式响应重复返回 finish_reason")
+                        if delta is not None and (delta.content or delta.tool_calls):
+                            raise ValueError("流式响应结束后收到额外增量")
+                        continue
 
-                # 兼容 OpenAI 尾部 usage 分块：收到 finish_reason 后继续读完尾部 chunk，
-                # 但禁止再次出现 finish_reason 或新的内容/工具增量。
-                if finish_reason is not None:
                     if reason is not None:
-                        raise ValueError("流式响应重复返回 finish_reason")
-                    if delta is not None and (delta.content or delta.tool_calls):
-                        raise ValueError("流式响应结束后收到额外增量")
-                    continue
+                        if not isinstance(reason, str) or not reason.strip():
+                            raise ValueError("流式响应缺少有效的 finish_reason")
+                        finish_reason = log.reason = reason
 
-                if reason is not None:
-                    if not isinstance(reason, str) or not reason.strip():
-                        raise ValueError("流式响应缺少有效的 finish_reason")
-                    finish_reason = reason
+                    if delta is None:
+                        continue
 
-                if delta is None:
-                    continue
+                    if delta.content:
+                        yield TextDelta(text=delta.content)
 
-                if delta.content:
-                    yield TextDelta(text=delta.content)
+                    for call in delta.tool_calls or []:
+                        if call.type not in ("function", None):
+                            raise ValueError(f"不支持的工具类型: {call.type!r}")
+                        function = call.function
+                        name = function.name if function is not None else None
+                        arguments = function.arguments if function is not None else None
 
-                for call in delta.tool_calls or []:
-                    if call.type not in ("function", None):
-                        raise ValueError(f"不支持的工具类型: {call.type!r}")
-                    function = call.function
-                    name = function.name if function is not None else None
-                    arguments = function.arguments if function is not None else None
+                        if log.output:
+                            log.tool(call.index, call.id, name, arguments)
+                        yield ToolCallDelta(
+                            index=call.index,
+                            id=call.id,
+                            name=name,
+                            arguments=arguments,
+                        )
 
-                    yield ToolCallDelta(
-                        index=call.index,
-                        id=call.id,
-                        name=name,
-                        arguments=arguments,
-                    )
+            if finish_reason is None:
+                raise ValueError("流式响应缺少有效的 finish_reason")
 
-        if finish_reason is None:
-            raise ValueError("流式响应缺少有效的 finish_reason")
-
-        logger.info(
-            "LLM 流式请求 model=%s response_model=%s finish_reason=%s usage=%s elapsed=%.3fs",
-            model,
-            response_model,
-            finish_reason,
-            usage,
-            perf_counter() - started,
-        )
         yield StreamEnd(
             model=response_model,
             finish_reason=finish_reason,

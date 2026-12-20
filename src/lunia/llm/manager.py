@@ -21,6 +21,7 @@ class LLMManager:
         self._models = models.copy()
         self._clients = {
             name: OpenAICompatibleClient(
+                provider=name,
                 base_url=config.base_url,
                 api_key=config.api_key,
                 resources=resources,

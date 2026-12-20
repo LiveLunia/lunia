@@ -6,7 +6,9 @@ from uuid import UUID, uuid7
 
 Platform = Literal["qq", "wechat", "telegram", "discord", "web", "cli"]
 ConversationType = Literal["private", "group", "channel"]
-type EventKind = Literal["chat.message", "chat.poke", "chat.recall"]
+type EventKind = Literal[
+    "chat.message", "chat.poke", "chat.recall", "actor.observation"
+]
 
 type JsonValue = (
     str | int | float | bool | None | tuple[JsonValue, ...] | Mapping[str, JsonValue]
@@ -22,7 +24,14 @@ class TextSegment:
 @dataclass(frozen=True, slots=True)
 class AtSegment:
     target_id: str
+    display_name: str | None = None
     type: Literal["at"] = field(init=False, default="at")
+
+
+@dataclass(frozen=True, slots=True)
+class FaceSegment:
+    face_id: str
+    type: Literal["face"] = field(init=False, default="face")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +44,8 @@ class ReplySegment:
 class ImageSegment:
     file: str | None
     url: str | None
+    resource_id: str | None = None
+    file_id: str | None = None
     type: Literal["image"] = field(init=False, default="image")
 
 
@@ -43,6 +54,8 @@ class RecordSegment:
     file: str | None
     url: str | None
     path: str | None
+    resource_id: str | None = None
+    file_id: str | None = None
     type: Literal["record"] = field(init=False, default="record")
 
 
@@ -50,12 +63,15 @@ class RecordSegment:
 class VideoSegment:
     file: str | None
     url: str | None
+    resource_id: str | None = None
+    file_id: str | None = None
     type: Literal["video"] = field(init=False, default="video")
 
 
 @dataclass(frozen=True, slots=True)
 class ForwardSegment:
     forward_id: str
+    resource_id: str | None = None
     type: Literal["forward"] = field(init=False, default="forward")
 
 
@@ -75,6 +91,7 @@ class UnknownSegment:
 type MessageSegment = (
     TextSegment
     | AtSegment
+    | FaceSegment
     | ReplySegment
     | ImageSegment
     | RecordSegment
@@ -155,7 +172,21 @@ class RecallEvent(ChatEventBase):
 
 type ChatEvent = MessageEvent | PokeEvent | RecallEvent
 
-type LuniaEvent = ChatEvent
+
+@dataclass(frozen=True, slots=True)
+class ObservationPayload:
+    resource_id: str
+    description: str
+    source_event_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ObservationEvent(ChatEventBase):
+    payload: ObservationPayload
+    kind: Literal["actor.observation"] = field(init=False, default="actor.observation")
+
+
+type LuniaEvent = ChatEvent | ObservationEvent
 
 
 def parse_event_id(event_id: str) -> UUID:
@@ -175,6 +206,17 @@ class EventEnvelope:
     adapter_id: str | None = None
     event_id: str = field(default_factory=lambda: f"evt_{uuid7().hex}")
     created_at: int = field(init=False)
+    # 仅内部发送成功反馈设置。持久化来源，不充当平台操作凭据。
+    lunia_sent: bool = False
+
+    @property
+    def is_lunia_message(self) -> bool:
+        return (
+            self.lunia_sent
+            and isinstance(self.event, MessageEvent)
+            and self.event.actor_id == self.event.account_id
+            and bool(self.event.payload.message_id.strip())
+        )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "created_at", parse_event_id(self.event_id).time)

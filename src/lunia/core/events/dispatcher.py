@@ -7,7 +7,7 @@ from .models import EventEnvelope, EventKind
 
 logger = get_logger(__name__)
 
-type EventReceiver = Callable[[EventEnvelope], None]
+type EventReceiver = Callable[[EventEnvelope], bool | None]
 
 
 class EventDispatcher:
@@ -36,23 +36,40 @@ class EventDispatcher:
         if not receivers:
             del self._receivers[event_type]
 
-    def dispatch(self, envelope: EventEnvelope) -> None:
-        """向匹配的订阅者投递同一个信封。"""
+    def dispatch(self, envelope: EventEnvelope) -> bool:
+        """至少一个订阅者且全部接收才返回 True。兼容无返回值的同步回调。"""
 
         event_type = envelope.event.kind
         receivers = tuple(self._receivers.get(event_type, []))
+        if not receivers:
+            logger.warning(
+                "无订阅者 event_id=%s event_type=%s", envelope.event_id, event_type
+            )
+            return False
 
+        accepted = True
         for receiver in receivers:
             try:
-                receiver(envelope)
+                if receiver(envelope) is False:
+                    accepted = False
+                    logger.warning(
+                        "订阅者拒收 event_id=%s event_type=%s",
+                        envelope.event_id,
+                        event_type,
+                    )
             except asyncio.QueueFull:
+                accepted = False
                 logger.error(
                     "消费者邮箱已满，投递失败 event_type=%s event_id=%s",
                     event_type,
                     envelope.event_id,
                 )
-            except Exception:
+            except Exception as exc:
+                accepted = False
                 logger.exception(
-                    "事件投递失败: event_type=%s",
+                    "事件投递失败: event_type=%s event_id=%s reason=%s",
                     event_type,
+                    envelope.event_id,
+                    type(exc).__name__,
                 )
+        return accepted

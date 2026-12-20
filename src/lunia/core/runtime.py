@@ -4,7 +4,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from lunia.actor.actor import Actor, ActorIdentity
-from lunia.adapters.napcat.adapter import NapCatAdapter
+from lunia.adapters.napcat.adapter import MEDIA_HOSTS, NapCatAdapter
 from lunia.config import ConfigError, RuntimeConfig, load_config
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
@@ -19,6 +19,8 @@ from lunia.llm.manager import LLMManager
 from lunia.logging import get_logger, setup_logging
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
+from lunia.resources.repository import ResourceRepository
+from lunia.resources.storage import LocalBlobStorage
 from lunia.resources.store import ResourceStore
 from lunia.tools.executor import ToolExecutor
 from lunia.tools.registry import ToolRegistry
@@ -52,6 +54,8 @@ class Runtime:
 
     def __init__(self, config: RuntimeConfig) -> None:
         history_path = _history_path(config.actor.id)
+        self._forced = False
+        self._draining: asyncio.Task[None] | None = None
 
         # 创建事件分发
         self.dispatcher = EventDispatcher()
@@ -76,7 +80,14 @@ class Runtime:
         )
 
         # 创建资源管理器
-        self.resources = ResourceStore()
+        resource_root = history_path.parent / "resources"
+        self.resources = ResourceStore(
+            repository=ResourceRepository(resource_root / "resources.db"),
+            storage=LocalBlobStorage(resource_root / "blobs"),
+            allowed_hosts=MEDIA_HOSTS,
+        )
+
+        self.history = HistoryStore(history_path)
 
         # 实例能力由 ActionRouter 与 resolve_event 共用。
         providers_by_adapter: dict[str, AdapterProviders] = {}
@@ -103,9 +114,6 @@ class Runtime:
             max_turns=config.max_turns,
         )
 
-        # 创建角色历史存储
-        self.history = HistoryStore(history_path)
-
         # 创建 Actor
         self.actor = Actor(
             identity=ActorIdentity(
@@ -113,8 +121,14 @@ class Runtime:
                 name=config.actor.name,
             ),
             history=self.history,
+            publish=self.bus.publish,
+            resources=self.resources,
             max_turns=config.max_turns,
             perception_prompt=config.actor.perception_prompt,
+            injections=config.actor.injections,
+            pacing=config.actor.pacing,
+            quotes=config.actor.quotes,
+            forwards=config.actor.forwards,
             chat_model=config.actor.chat_model,
             system_prompt=config.actor.system_prompt,
             xmlite_prompt=config.actor.xmlite_prompt,
@@ -130,14 +144,21 @@ class Runtime:
         # 创建事件消费者
         self.actor_consumer = AsyncConsumer(
             self.actor.handle,
+            delivery=self.bus.delivery,
         )
         # 订阅事件
-        chat_kinds: tuple[EventKind, ...] = ("chat.message", "chat.poke", "chat.recall")
-        for kind in chat_kinds:
+        actor_kinds: tuple[EventKind, ...] = (
+            "chat.message",
+            "chat.poke",
+            "chat.recall",
+            "actor.observation",
+        )
+        for kind in actor_kinds:
             self.dispatcher.subscribe(kind, self.actor_consumer.receive)
 
     def register_adapter(self, adapter: NapCatAdapter) -> None:
         """按 adapter_id 注册实例提供的能力。"""
+        adapter.bind_stores(self.history, self.resources)
         self.action_router.register(adapter.adapter_id, adapter.providers)
         self._adapters.append(adapter)
 
@@ -145,11 +166,13 @@ class Runtime:
         """启动运行时各组件，退出或异常时保证执行逆序清理。"""
         try:
             await self.history.start()
+            await self.resources.start()
             delivery = await self.bus.start()
             perception = self.actor_consumer.start()
             response = self.actor.start()
 
             await self.adapter.start()
+            logger.info("Lunia 运行时已启动，正在连接平台。")
             connection = asyncio.create_task(self.adapter.run())
             try:
                 workers = {delivery: "EventBus", perception: "感知", response: "响应"}
@@ -176,6 +199,23 @@ class Runtime:
         else:
             await self._shutdown()
 
+    def stop_accepting_events(self) -> None:
+        """停止外部上报，保留连接用于处理在途回包。"""
+        for adapter in self._adapters:
+            adapter.stop_accepting_events()
+
+    def interrupt_drain(self) -> None:
+        """升级正在进行的停止，不取消外层退出栈。可早于排空任务创建。"""
+        self._forced = True
+        if self._draining is not None:
+            self._draining.cancel()
+
+    async def _drain(self) -> None:
+        async with asyncio.timeout(DRAIN_TIMEOUT):
+            await self.bus.queue.join()
+            await self.actor_consumer.mailbox.join()
+            await self.actor.drain()
+
     async def _shutdown(self) -> None:
         """经 AsyncExitStack 按依赖逆序排空并释放资源。
 
@@ -190,16 +230,17 @@ class Runtime:
             cleanup.callback(self.actor.stop)
             cleanup.push_async_callback(self._stop_perception)
             cleanup.push_async_callback(self.bus.stop)
-            for adapter in self._adapters:
-                adapter.stop_accepting_events()
+            self.stop_accepting_events()
 
             # 先登记所有已接收的外部触发。排空响应期间总线和感知仍处理自身回流。
             try:
-                async with asyncio.timeout(DRAIN_TIMEOUT):
-                    await self.bus.queue.join()
-                    await self.actor_consumer.mailbox.join()
-                    await self.actor.drain()
+                if not self._forced:
+                    self._draining = asyncio.create_task(
+                        self._drain(), name="runtime-drain"
+                    )
+                    await self._draining
             finally:
+                self._draining = None
                 await self.actor.cancel_responses()
 
     async def _stop_perception(self) -> None:
@@ -207,15 +248,18 @@ class Runtime:
             await self.actor_consumer.stop()
 
 
-async def main() -> None:
-    """加载默认配置并启动 Runtime。"""
+def configured_runtime() -> Runtime:
+    """按 CLI 默认配置构建单次运行的实例。"""
     try:
         config = load_config()
         setup_logging()
-        runtime = Runtime(config)
+        return Runtime(config)
     except ConfigError as exc:
         raise SystemExit(f"启动配置错误：{exc}") from None
-    await runtime.run()
+
+
+async def main() -> None:
+    await configured_runtime().run()
 
 
 if __name__ == "__main__":

@@ -1,20 +1,14 @@
 from lunia.core.events.models import (
-    AtSegment,
     ChatEvent,
-    ForwardSegment,
-    ImageSegment,
-    JsonSegment,
+    LuniaEvent,
     MessageEvent,
-    MessageSegment,
     Platform,
     PokeEvent,
     RecallEvent,
-    RecordSegment,
-    ReplySegment,
-    TextSegment,
-    UnknownSegment,
-    VideoSegment,
 )
+
+from .segments import format_display_name as format_display_name
+from .segments import format_segments as format_segments
 
 PLATFORM_NAMES: dict[Platform, str] = {
     "qq": "QQ",
@@ -26,58 +20,6 @@ PLATFORM_NAMES: dict[Platform, str] = {
 }
 
 
-def format_segments(segments: tuple[MessageSegment, ...]) -> str:
-    """将有序消息段展开为纯文本；媒体与引用仅输出占位，不触发 I/O。
-
-    AtSegment 后紧跟空格开头文本时折叠单个前导空格，避免双空格。
-    """
-
-    parts: list[str] = []
-    previous_at = False
-
-    for segment in segments:
-        match segment:
-            case TextSegment(text=text):
-                if previous_at and text.startswith(" "):
-                    text = text[1:]
-                parts.append(text)
-            case AtSegment(target_id=target):
-                name = "全体成员" if target == "all" else target
-                parts.append(f"@{name} ")
-            case ReplySegment():
-                parts.append("\n↳ [引用消息, 尚未展开]\n")
-            case ImageSegment():
-                parts.append("[图片]")
-            case RecordSegment():
-                parts.append("[语音]")
-            case VideoSegment():
-                parts.append("[视频]")
-            case ForwardSegment():
-                parts.append("[合并转发]")
-            case JsonSegment():
-                parts.append("[JSON卡片]")
-            case UnknownSegment(original_type=original_type):
-                parts.append(f"[{original_type}]")
-
-        previous_at = isinstance(segment, AtSegment)
-
-    return "".join(parts)
-
-
-def format_display_name(
-    user_id: str | None,
-    nickname: str | None,
-    alias: str | None,
-) -> str:
-    """格式化用户显示名，优先使用会话别名。"""
-    if alias:
-        if nickname and nickname != alias:
-            return f"({nickname}){alias}"
-        return alias
-
-    return nickname or f"({user_id})未知用户"
-
-
 def format_conversation_name(
     conversation_id: str | None,
     conversation_name: str | None,
@@ -86,7 +28,7 @@ def format_conversation_name(
     return conversation_name or f"({conversation_id})未知会话"
 
 
-def format_location(event: ChatEvent) -> str:
+def format_location(event: LuniaEvent) -> str:
     """生成带平台与会话类型的位置前缀（私聊省略会话名）。"""
     platform = PLATFORM_NAMES[event.platform]
 

@@ -4,12 +4,14 @@ from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Literal, TypedDict, Unpack
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
+from lunia.llm.models import ImagePart
+from lunia.llm.protocols.openai import to_image_url
 from lunia.resources import store as store_module
 from lunia.resources.models import BytesSource, FileSource, ResourceSource, URLSource
 from lunia.resources.store import ResourceStore
@@ -47,11 +49,17 @@ def unexpected_http(request: httpx.Request) -> httpx.Response:
     pytest.fail(f"Unexpected HTTP request: {request.method} {request.url}")
 
 
+class Limits(TypedDict, total=False):
+    max_resources: int
+    max_memory: int
+    max_concurrent_reads: int
+
+
 @asynccontextmanager
 async def offline_store(
     monkeypatch: pytest.MonkeyPatch,
     handler: Handler = unexpected_http,
-    **limits: int,
+    **limits: Unpack[Limits],
 ) -> AsyncIterator[ResourceStore]:
     client = partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
     monkeypatch.setattr(store_module, "httpx", SimpleNamespace(AsyncClient=client))
@@ -60,6 +68,63 @@ async def offline_store(
         yield store
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize(("bad_bytes", "bad_source"), [(bytearray(b"data"), object())])
+def test_invalid_sources_do_not_consume_quota(monkeypatch, bad_bytes, bad_source):
+    async def scenario():
+        async with offline_store(monkeypatch, max_memory=4, max_resources=1) as store:
+            with pytest.raises(TypeError, match="immutable bytes"):
+                store.register(BytesSource(bad_bytes))
+            with pytest.raises(TypeError, match="Unsupported"):
+                store.register(bad_source)
+            store.register(BytesSource(b"data"))
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_bytes_share_quota_until_last_removal(monkeypatch):
+    async def scenario():
+        async with offline_store(monkeypatch, max_memory=4, max_resources=2) as store:
+            first = store.register(BytesSource(b"abcd"))
+            second = store.register(BytesSource(bytes(range(97, 101))))
+            assert first.id != second.id and first.source is second.source
+            with pytest.raises(ValueError, match="count limit"):
+                store.register(first.source)
+            store.remove(first.id)
+            assert await store.read(second.id) == b"abcd"
+            with pytest.raises(ValueError, match="memory limit"):
+                store.register(BytesSource(b"x"))
+            store.remove(second.id)
+            store.register(BytesSource(b"next"))
+
+    asyncio.run(scenario())
+
+
+def test_remote_image_checks_each_download_without_charging_storage(monkeypatch):
+    replies = iter([(500, b""), (200, b"12345"), (200, b"abcd"), (200, b"12345")])
+
+    def respond(request):
+        status, data = next(replies)
+        return httpx.Response(
+            status, content=data, headers={"Content-Type": "image/png"}
+        )
+
+    async def scenario():
+        async with offline_store(
+            monkeypatch, respond, max_memory=4, max_resources=2
+        ) as store:
+            part = ImagePart(store.register(URLSource(URL)).id)
+            with pytest.raises(httpx.HTTPStatusError):
+                await to_image_url(part, store)
+            with pytest.raises(ValueError, match="size limit"):
+                await to_image_url(part, store)
+            assert await to_image_url(part, store) == "data:image/png;base64,YWJjZA=="
+            with pytest.raises(ValueError, match="size limit"):
+                await to_image_url(part, store)
+            store.register(BytesSource(b"abcd"))
+
+    asyncio.run(scenario())
 
 
 def test_register_get_and_remove_without_reading_source(
@@ -120,13 +185,13 @@ def test_register_get_and_remove_without_reading_source(
 def test_capacity_parameters_require_positive_integers(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
-    value: object,
+    value,
     error_type: type[Exception],
 ) -> None:
     client = Mock(side_effect=AssertionError("HTTP client created for invalid limits"))
     monkeypatch.setattr(store_module, "httpx", SimpleNamespace(AsyncClient=client))
     with pytest.raises(error_type, match=name):
-        ResourceStore(**{name: cast(int, value)})
+        ResourceStore(**{name: value})
     client.assert_not_called()
 
 
@@ -422,6 +487,9 @@ def test_cancelled_url_read_closes_response(monkeypatch: pytest.MonkeyPatch) -> 
                     await task
                 assert stream.yielded == [b"a"]
                 assert stream.closed
+                assert store._memory_used == 0
+                store.remove(resource_id)
+                assert not store._resources
             finally:
                 if not task.done():
                     task.cancel()

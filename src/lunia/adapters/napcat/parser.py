@@ -6,6 +6,7 @@ from lunia.core.events.models import (
     AtSegment,
     ChatEvent,
     ConversationType,
+    FaceSegment,
     ForwardSegment,
     ImageSegment,
     JsonSegment,
@@ -84,6 +85,13 @@ def parse_segments(message: list[dict[str, Any]]) -> tuple[MessageSegment, ...]:
         elif segment_type == "at":
             segments.append(AtSegment(target_id=str(data.get("qq", ""))))
 
+        elif (
+            segment_type == "face"
+            and (face := str(data.get("id", ""))).isascii()
+            and face.isdecimal()
+        ):
+            segments.append(FaceSegment(face))
+
         elif segment_type == "reply":
             segments.append(ReplySegment(message_id=str(data.get("id", ""))))
 
@@ -91,6 +99,7 @@ def parse_segments(message: list[dict[str, Any]]) -> tuple[MessageSegment, ...]:
             segments.append(
                 ImageSegment(
                     file=optional_str(data.get("file")),
+                    file_id=optional_str(data.get("file_id")),
                     url=optional_str(data.get("url")),
                 )
             )
@@ -99,6 +108,7 @@ def parse_segments(message: list[dict[str, Any]]) -> tuple[MessageSegment, ...]:
             segments.append(
                 RecordSegment(
                     file=optional_str(data.get("file")),
+                    file_id=optional_str(data.get("file_id")),
                     url=optional_str(data.get("url")),
                     path=optional_str(data.get("path")),
                 )
@@ -108,6 +118,7 @@ def parse_segments(message: list[dict[str, Any]]) -> tuple[MessageSegment, ...]:
             segments.append(
                 VideoSegment(
                     file=optional_str(data.get("file")),
+                    file_id=optional_str(data.get("file_id")),
                     url=optional_str(data.get("url")),
                 )
             )
@@ -219,11 +230,30 @@ def parse_recall(data: dict[str, Any]) -> RecallEvent:
     sender_id = str(data["user_id"])
     actor_id = str(data["operator_id"]) if is_group else sender_id
 
+    fields = _parse_base(data, actor_id=actor_id)
+    if not is_group:
+        if data.get("group_id") is not None:
+            raise ValueError("好友撤回包含群身份")
+        if sender_id == fields["account_id"]:
+            # 自身 friend_recall 的 user_id 是发送者。空对端等待感知入库前核实。
+            peers = {
+                str(data[k])
+                for k in ("target_id", "peer_id")
+                if data.get(k) is not None
+            }
+            if (
+                len(peers) > 1
+                or "" in peers
+                or sender_id in peers
+                or (
+                    data.get("operator_id") is not None
+                    and str(data["operator_id"]) != sender_id
+                )
+            ):
+                raise ValueError("好友撤回身份冲突")
+            fields["conversation_id"] = next(iter(peers), "")
     return RecallEvent(
-        **_parse_base(
-            data,
-            actor_id=actor_id,
-        ),
+        **fields,
         payload=RecallPayload(
             message_id=str(data["message_id"]),
             sender_id=sender_id,

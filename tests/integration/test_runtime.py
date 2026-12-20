@@ -1,12 +1,17 @@
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import aiosqlite
+import httpx2
 import pytest
+from openai import AsyncOpenAI
 
+from lunia.actor.context import Context
+from lunia.actor.pacing import PacingConfig
 from lunia.actor.state import ActorIdentity, ActorState, Focus
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.adapters.napcat.client import NapCatClient
@@ -14,18 +19,40 @@ from lunia.config import ActorConfig, ConfigError, NapCatConfig, RuntimeConfig
 from lunia.core.events.models import (
     ConversationType,
     EventEnvelope,
+    ImageSegment,
     MessageEvent,
     MessagePayload,
+    ObservationEvent,
+    RecordSegment,
     TextSegment,
+    VideoSegment,
 )
-from lunia.core.history.store import HistoryStore
+from lunia.core.history.store import ConversationKey, HistoryStore
 from lunia.core.runtime import Runtime
 from lunia.harness import SessionKey
+from lunia.harness.models import PromptInjection
 from lunia.llm import LLMRequest, Message, ModelConfig, ProviderConfig
-from lunia.llm.models import StreamEnd, TextDelta, TextPart
+from lunia.llm.models import StreamEnd, TextDelta, TextPart, to_text
 from lunia.llm.protocols.openai import OpenAICompatibleClient
 from lunia.logging import PERCEPTION_LOGGER_NAME
 from lunia.resources.models import BytesSource
+
+
+def sent_text(params: dict[str, object]) -> str:
+    segments = params["message"]
+    assert isinstance(segments, list)
+    text = segments[0]["data"]["text"]
+    assert isinstance(text, str)
+    return text
+
+
+def media_ids(event: MessageEvent) -> list[str]:
+    ids: list[str] = []
+    for segment in event.payload.segments[1:]:
+        assert isinstance(segment, (ImageSegment, VideoSegment, RecordSegment))
+        assert segment.resource_id is not None
+        ids.append(segment.resource_id)
+    return ids
 
 
 @pytest.fixture
@@ -119,9 +146,9 @@ def test_napcat_events_reach_runtime_consumers(
                 yield TextDelta("<intent>回答</intent><spe")
                 yield TextDelta(f"ech>{text}</speech>")
                 sent_before_end.extend(
-                    params["message"]
+                    sent_text(params)
                     for _, action, params, _ in api_calls
-                    if action == "send_msg" and params["message"] == text
+                    if action == "send_msg" and sent_text(params) == text
                 )
             yield StreamEnd("offline-model", "stop" if text else "content_filter")
 
@@ -181,7 +208,7 @@ def test_napcat_events_reach_runtime_consumers(
             api_calls.append((client.url, action, params, timeout))
             data: dict[str, object] | None = None
             if action == "send_msg":
-                reply = params["message"]
+                reply = sent_text(params)
                 assert isinstance(reply, str)
                 data = {"message_id": reply_ids[reply]}
             elif action == "get_group_info":
@@ -286,11 +313,13 @@ def test_napcat_events_reach_runtime_consumers(
         assert second_request[1] is first_request[1]
         first_user = first_request[1]
         assert first_user.role == "user"
-        assert first_user.content[0].text.endswith(f"{prefix}\n\n离线昵称:\n  · {text}")
+        assert first_user.content[0].text.endswith(
+            f"{prefix}\n\n离线昵称:\n  [m1] {text}"
+        )
         first_turn = [first_user]
         if not empty_first_reply:
             first_turn.append(
-                Message("assistant", (TextPart(f"你:\n  · {first_reply}"),))
+                Message("assistant", (TextPart(f"你:\n  [m2] {first_reply}"),))
             )
         poke_user = poke_request[-1]
         assert poke_user.role == "user"
@@ -302,7 +331,10 @@ def test_napcat_events_reach_runtime_consumers(
             assert poke_user.content[0].text == "离线昵称戳了戳你"
             first_turn.append(poke_user)
             poke_context = first_turn
-        second_user = Message("user", (TextPart(f"离线昵称:\n  · {follow_up}"),))
+        second_user = Message(
+            "user",
+            (TextPart(f"离线昵称:\n  [m{2 if empty_first_reply else 3}] {follow_up}"),),
+        )
         assert [call.kwargs for call in stream.call_args_list] == [
             {
                 "model": "offline-model",
@@ -339,7 +371,7 @@ def test_napcat_events_reach_runtime_consumers(
                 "send_msg",
                 {
                     "message_type": conversation_type,
-                    "message": reply,
+                    "message": [{"type": "text", "data": {"text": reply}}],
                     **send_target,
                 },
                 10.0,
@@ -375,7 +407,15 @@ def test_napcat_events_reach_runtime_consumers(
         record.getMessage()
         for record in caplog.records
         if record.name == PERCEPTION_LOGGER_NAME
+        and not getattr(record, "projection", False)
     ]
+    projections = [
+        r.getMessage() for r in caplog.records if getattr(r, "projection", False)
+    ]
+    assert f"{prefix} 离线昵称:\n  [m1] {text}" in projections
+    assert all(
+        "离线系统提示词" not in s and "离线行为协议" not in s for s in projections
+    )
     assert [
         record.getMessage()
         for record in caplog.records
@@ -389,6 +429,80 @@ def test_napcat_events_reach_runtime_consumers(
         f"{prefix} 离线昵称: {follow_up}",
         *(f"{prefix} 你: {reply}" for reply in (second_reply, "Lunia 已发送")),
     ]
+
+
+def test_injections_only_affect_requests(
+    runtime_config: RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actor = replace(
+        runtime_config.actor,
+        injections=(
+            PromptInjection("附加说明"),
+            PromptInjection("末尾提醒", position=0),
+        ),
+    )
+
+    async def stream(**kwargs):
+        yield TextDelta("<intent>保持安静</intent>")
+        yield StreamEnd("offline-model", "stop")
+
+    requests = Mock(side_effect=stream)
+    monkeypatch.setattr(OpenAICompatibleClient, "stream", requests)
+
+    async def scenario() -> None:
+        runtime = Runtime(replace(runtime_config, actor=actor))
+        await runtime.history.start()
+        try:
+            ids = []
+            for index, text in enumerate(("你好", "再见"), 1):
+                event = MessageEvent(
+                    platform="qq",
+                    account_id="1",
+                    conversation_type="private",
+                    conversation_id="2",
+                    conversation_name=None,
+                    actor_id="2",
+                    actor_name="小明",
+                    actor_alias=None,
+                    timestamp=123,
+                    payload=MessagePayload(str(index), (TextSegment(text),)),
+                )
+                envelope = EventEnvelope(event, "offline-source")
+                ids.append(envelope.event_id)
+                runtime.actor.start()
+                await runtime.actor.handle(envelope)
+                await runtime.actor.drain()
+
+                key = ConversationKey.of(envelope)
+                rows = await runtime.history.conversation(key, after=0)
+                assert [item.event_id for _, item in rows] == ids
+                assert len(await runtime.history.recent()) == index
+                context = runtime.actor._responses._contexts[key]
+                assert context._cursor == rows[-1][0]
+                history = await context.sync(runtime.history, key)
+                assert [m.role for m in history] == ["user"] * index
+                assert to_text(history[-1]).endswith(f"小明:\n  [m{index}] {text}")
+                assert requests.call_count == index
+                assert requests.call_args.kwargs["messages"] == [
+                    Message(
+                        "system",
+                        (
+                            TextPart(
+                                "离线系统提示词\n\n感知格式\n\n离线行为协议\n\n附加说明"
+                            ),
+                        ),
+                    ),
+                    *history,
+                    Message("system", (TextPart("末尾提醒"),)),
+                ]
+        finally:
+            await runtime.actor.cancel_responses()
+            runtime.actor.stop()
+            await runtime.history.close()
+            await runtime.llm.close()
+            await runtime.resources.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("start_fails", [False, True])
@@ -506,7 +620,7 @@ def test_runtime_drains_replies_before_closing_connection(
         ) -> dict[str, object]:
             assert "NapCat closed" not in steps
             if action == "send_msg":
-                assert params["message"] == "排空期间回复"
+                assert sent_text(params) == "排空期间回复"
                 steps.append("reply sent")
                 return {"status": "ok", "retcode": 0, "data": {"message_id": 55}}
             return {"status": "ok", "retcode": 0, "data": None}
@@ -523,9 +637,11 @@ def test_runtime_drains_replies_before_closing_connection(
 
         async def finish_history() -> None:
             assert runtime.actor_consumer._task is None
-            assert [
-                row.event.payload.message_id for row in await runtime.history.recent()
-            ] == ["42", "43", "44", "55"]
+            ids = []
+            for row in await runtime.history.recent():
+                assert isinstance(row.event, MessageEvent)
+                ids.append(row.event.payload.message_id)
+            assert ids == ["42", "43", "44", "55"]
             await close_history()
             steps.append("History closed")
 
@@ -600,10 +716,16 @@ def test_runtime_drains_replies_before_closing_connection(
         assert "Runtime 退出清理失败" in caplog.messages
 
 
-@pytest.mark.parametrize("failure", ["feedback", "drain"])
+@pytest.mark.parametrize("failure", ["feedback", "drain", "pacing", "interrupt"])
 def test_runtime_observes_worker_and_drain_timeouts(
     runtime_config, monkeypatch, caplog, failure
 ):
+    if failure == "pacing":
+        pacing = PacingConfig(enabled=True, first_delay=120)
+        runtime_config = replace(
+            runtime_config, actor=replace(runtime_config.actor, pacing=pacing)
+        )
+
     async def scenario():
         runtime = Runtime(runtime_config)
         streaming = asyncio.Event()
@@ -624,7 +746,8 @@ def test_runtime_observes_worker_and_drain_timeouts(
             )
             await streaming.wait()
             if failure == "feedback":
-                await asyncio.Future()
+                while not runtime.actor._responses._isolated:
+                    await asyncio.sleep(0.01)
 
         async def stream(**kwargs):
             streaming.set()
@@ -643,26 +766,524 @@ def test_runtime_observes_worker_and_drain_timeouts(
 
         async def call_api(client, action, params, **kwargs):
             if action == "send_msg":
-                sent.append(params["message"])
+                sent.append(sent_text(params))
             return {"status": "ok", "retcode": 0, "data": {"message_id": 51}}
 
         monkeypatch.setattr(NapCatClient, "run", connection)
         monkeypatch.setattr(NapCatClient, "call_api", call_api)
         monkeypatch.setattr(OpenAICompatibleClient, "stream", Mock(side_effect=stream))
         monkeypatch.setattr(runtime.bus, "publish", reject_feedback)
-        monkeypatch.setattr("lunia.actor.actor.FEEDBACK_TIMEOUT", 0.05)
-        monkeypatch.setattr("lunia.core.runtime.DRAIN_TIMEOUT", 0.5)
+        if failure != "interrupt":
+            monkeypatch.setattr("lunia.actor.response.FEEDBACK_TIMEOUT", 0.05)
+            monkeypatch.setattr("lunia.core.runtime.DRAIN_TIMEOUT", 0.5)
         async with asyncio.timeout(3):
-            with pytest.raises(TimeoutError):
+            if failure == "interrupt":
+                task = asyncio.create_task(runtime.run())
+                while (
+                    not runtime.actor._responses._confirming
+                    or runtime._draining is None
+                ):
+                    await asyncio.sleep(0)
+                runtime.interrupt_drain()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert runtime.actor._responses._isolated
+            elif failure == "feedback":
                 await runtime.run()
+            else:
+                with pytest.raises(TimeoutError):
+                    await runtime.run()
         assert closed.is_set()
-        assert runtime.actor._worker is None
+        assert runtime.actor._responses._worker is None
         assert runtime.actor_consumer._task is None
         assert asyncio.all_tasks() == {asyncio.current_task()}
-        if failure == "feedback":
+        if failure in ("feedback", "interrupt"):
             assert sent == ["仅发一次"]
-            assert "未进入 EventBus" in caplog.text and "入库确认超时" in caplog.text
+            assert "未进入 EventBus" in caplog.text
+            assert ("入库确认超时" in caplog.text) == (failure == "feedback")
         else:
             assert not sent
 
     asyncio.run(scenario())
+
+
+def test_media_history_precedes_download_and_survives_restart(
+    runtime_config, monkeypatch
+):
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        entered, release = asyncio.Event(), asyncio.Event()
+        url = "https://multimedia.nt.qq.com.cn/offline"
+
+        async def download(source):
+            assert source == url
+            entered.set()
+            await release.wait()
+            return b"image", "image/png"
+
+        fetch = AsyncMock(side_effect=download)
+        runtime.resources._read_url = fetch
+        message = {
+            "post_type": "message",
+            "self_id": 1,
+            "user_id": 99,
+            "time": 123,
+            "sender": {"nickname": "tester", "remark": "alias"},
+            "message_id": 42,
+            "message": [
+                {"type": "text", "data": {"text": "a"}},
+                {
+                    "type": "image",
+                    "data": {
+                        "file": "a.png",
+                        "file_id": "platform-id",
+                        "url": url,
+                        "resource_id": "fake",
+                    },
+                },
+                {"type": "record", "data": {"file": "voice", "path": "C:/private"}},
+                {"type": "video", "data": {"url": "https://untrusted.invalid/movie"}},
+            ],
+        }
+        originals = []
+        runtime.dispatcher.subscribe("chat.message", originals.append)
+
+        async def receive(client):
+            for raw in (
+                message,
+                message,
+                {
+                    **message,
+                    "message_id": 43,
+                    "message": [{"type": "text", "data": {"text": "b"}}],
+                },
+            ):
+                assert runtime.adapter.on_event(raw)
+            await entered.wait()
+            await runtime.bus.queue.join()
+            await runtime.actor_consumer.mailbox.join()
+            key = ConversationKey.of(originals[0])
+            rows = await runtime.history.conversation(key, after=0)
+            assert len(rows) == 3
+            assert originals[0].event.payload.segments[1].resource_id is None
+            first, second = [row[1].event for row in rows[:2]]
+            assert isinstance(first, MessageEvent) and isinstance(second, MessageEvent)
+            assert first.payload.segments[1:] == second.payload.segments[1:]
+            ids = media_ids(first)
+            assert len(set(ids)) == 3
+            assert all(rid.startswith("res_") for rid in ids)
+            image = await runtime.resources.metadata(ids[0])
+            assert image.status == "pending" and image.origin.segment_index == 1
+            assert (
+                image.origin.message_id == "42"
+                and image.origin.event_id == originals[0].event_id
+            )
+            assert image.origin.file_id == "platform-id" and image.origin.url == url
+            for rid in ids[1:]:
+                with pytest.raises(OSError):
+                    await runtime.resources.read(rid)
+            release.set()
+            assert await runtime.resources.read(image.id) == b"image"
+            fetch.assert_awaited_once()
+
+        monkeypatch.setattr(NapCatClient, "run", receive)
+        await runtime.run()
+        other = Runtime(runtime_config)
+        download_again = AsyncMock(side_effect=AssertionError)
+        other.resources._read_url = download_again
+
+        async def recover(client):
+            key = ConversationKey.of(originals[0])
+            context = Context(1)
+            snapshot = await context.sync(other.history, key)
+            event = context.entries[0].events[0].event
+            assert isinstance(event, MessageEvent)
+            restored = event.payload.segments[1]
+            assert isinstance(restored, ImageSegment) and restored.resource_id
+            assert context.resources is not None and isinstance(
+                snapshot[0].content[0], TextPart
+            )
+            assert "[图片 #1][语音 #2][视频 #3]" in snapshot[0].content[0].text
+            assert context.resources.resolve(1) == restored.resource_id
+            record = await other.resources.metadata(restored.resource_id)
+            assert record.origin.event_id == originals[0].event_id
+            assert await other.resources.read(restored.resource_id) == b"image"
+            context.close()
+            download_again.assert_not_called()
+
+        monkeypatch.setattr(NapCatClient, "run", recover)
+        await other.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 8))
+
+
+def test_inline_media_is_stored_outside_history(runtime_config, monkeypatch, caplog):
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        original = []
+        runtime.dispatcher.subscribe("chat.message", original.append)
+
+        async def receive(client):
+            assert runtime.adapter.on_event(
+                {
+                    "post_type": "message",
+                    "self_id": 1,
+                    "user_id": 99,
+                    "time": 123,
+                    "sender": {"nickname": "tester", "remark": "alias"},
+                    "message_id": 45,
+                    "message": [
+                        {"type": "image", "data": {"file": "base64://c2VjcmV0"}},
+                        {
+                            "type": "image",
+                            "data": {"url": "data:image/png;base64,cG5n"},
+                        },
+                        {"type": "image", "data": {"file": "base64://!!!"}},
+                        {"type": "text", "data": {"text": "still recorded"}},
+                    ],
+                }
+            )
+            await runtime.bus.queue.join()
+            await runtime.actor_consumer.mailbox.join()
+            saved = await runtime.history.get(original[0].event_id)
+            assert saved is not None and isinstance(saved.event, MessageEvent)
+            first, second, invalid, text = saved.event.payload.segments
+            assert isinstance(first, ImageSegment) and first.resource_id
+            assert isinstance(second, ImageSegment) and second.resource_id
+            assert isinstance(invalid, ImageSegment) and isinstance(text, TextSegment)
+            assert text.text == "still recorded"
+            assert first.file is second.url is invalid.file is None
+            assert invalid.resource_id is None
+            assert await runtime.resources.read(first.resource_id) == b"secret"
+            assert await runtime.resources.read_with_mime(second.resource_id) == (
+                b"png",
+                "image/png",
+            )
+            assert (
+                await runtime.resources.metadata(first.resource_id)
+            ).origin.file is None
+            assert "c2VjcmV0" not in caplog.text
+            assert "媒体登记失败" in caplog.text
+
+        monkeypatch.setattr(NapCatClient, "run", receive)
+        await runtime.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_perception_session_eviction_and_recovery(runtime_config, monkeypatch):
+    monkeypatch.setattr("lunia.actor.response.MAX_CONTEXTS", 1)
+
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        actor = runtime.actor
+        resources = runtime.resources
+        contexts = actor._responses._contexts
+        runtime.harness.generate = AsyncMock()
+        await resources.start()
+        await runtime.history.start()
+        try:
+            record = await resources.register_persistent(
+                BytesSource(b"image"), media_type="image"
+            )
+            await resources.materialize(record.id)
+            assert resources._storage is not None
+            read = AsyncMock(wraps=resources._storage.read)
+            monkeypatch.setattr(resources._storage, "read", read)
+
+            async def turn(user, segment):
+                event = MessageEvent(
+                    platform="qq",
+                    account_id="1",
+                    conversation_type="private",
+                    conversation_id=user,
+                    conversation_name=None,
+                    actor_id=user,
+                    actor_name="tester",
+                    actor_alias="alias",
+                    timestamp=123,
+                    payload=MessagePayload("42", (segment,)),
+                )
+                envelope = EventEnvelope(event, runtime.adapter.adapter_id)
+                actor.start()
+                await actor.handle(envelope)
+                await actor.drain()
+                session = contexts[ConversationKey.of(envelope)].resources
+                assert session is not None
+                return session
+
+            old = await turn("2", ImageSegment(None, None, record.id))
+            assert old.resolve(1) == record.id
+            read.assert_not_awaited()
+            assert resources._memory_used == 0
+            await turn("7", TextSegment("other"))
+            with pytest.raises(KeyError):
+                old.resolve(1)
+            assert resources._memory_used == 0
+            assert (await resources.metadata(record.id)).status == "ready"
+            restored = await turn("2", TextSegment("again"))
+            assert restored is not old and restored.resolve(1) == record.id
+            read.assert_not_awaited()
+            actor.stop()
+            assert not contexts and resources._memory_used == 0
+            assert await resources.read(record.id) == b"image"
+        finally:
+            await actor.cancel_responses()
+            actor.stop()
+            await runtime.history.close()
+            await runtime.llm.close()
+            await resources.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("outcome", ["ok", "unsupported", "unavailable", "timeout"])
+def test_perceive_runtime_handoff(runtime_config, monkeypatch, outcome, caplog):
+    monkeypatch.setenv("LUNIA_LLM_RAW", "1")
+    monkeypatch.setenv("LUNIA_LLM_FORMATTED", "1")
+    monkeypatch.setenv("LUNIA_DEBUG", "1")
+    caplog.set_level(logging.DEBUG, logger="lunia")
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII="
+    url = "data:image/png;base64," + png
+    requests: list[httpx2.Request] = []
+    sent: list[str] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            output = "<observation>我觉得有点眼熟。</observation><speech>让我看看～</speech><perceive>#1</perceive><speech>丢弃</speech><poke/>"
+        elif len(requests) == 2 and outcome == "unsupported":
+            return httpx2.Response(
+                400, json={"error": {"message": "image input not supported"}}
+            )
+        else:
+            output = "<observation>再看一眼，我想起了昨天。</observation><speech>继续</speech>"
+        data = {
+            "id": "test",
+            "model": "offline-model",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "choices": [
+                {"index": 0, "delta": {"content": output}, "finish_reason": "stop"}
+            ],
+        }
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="data: " + json.dumps(data) + "\n\ndata: [DONE]\n\n",
+        )
+
+    async def scenario():
+        sdk = AsyncOpenAI(
+            base_url="https://offline.invalid",
+            api_key="test-key",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        )
+        monkeypatch.setattr(
+            "lunia.llm.protocols.openai.AsyncOpenAI", Mock(return_value=sdk)
+        )
+        runtime = Runtime(runtime_config)
+        received: list[EventEnvelope] = []
+        runtime.dispatcher.subscribe("chat.message", received.append)
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+        done = asyncio.Event()
+        original = runtime.resources.read_with_mime
+        reads = []
+
+        async def read(resource_id: str) -> tuple[bytes, str | None]:
+            reads.append(resource_id)
+            if not waiting.is_set():
+                waiting.set()
+                await release.wait()
+            elif requests:
+                assert await runtime.history.has_self_message(
+                    ConversationKey.of(received[0]), "51"
+                )
+                if outcome == "timeout":
+                    await asyncio.Future()
+                if outcome == "unavailable":
+                    raise OSError("private details")
+            return await original(resource_id)
+
+        monkeypatch.setattr(runtime.resources, "read_with_mime", read)
+
+        async def api(client, action, params, timeout=10.0):
+            if action == "send_msg":
+                sent.append(sent_text(params))
+                if len(sent) == 2:
+                    done.set()
+                return {
+                    "status": "ok",
+                    "retcode": 0,
+                    "data": {"message_id": 50 + len(sent)},
+                }
+            assert action == "get_stranger_info"
+            return {"status": "ok", "retcode": 0, "data": {"nickname": "tester"}}
+
+        async def receive(client):
+            common = {
+                "self_id": 1,
+                "user_id": 2,
+                "time": 123,
+                "post_type": "message",
+                "sender": {"nickname": "tester", "remark": "alias"},
+            }
+            image = {"type": "image", "data": {"file": url}}
+            assert runtime.adapter.on_event(
+                {**common, "message_id": 42, "message": [image]}
+            )
+            await waiting.wait()
+            assert runtime.adapter.on_event(
+                {
+                    **common,
+                    "message_id": 43,
+                    "message": [{"type": "text", "data": {"text": "补充消息"}}],
+                }
+            )
+            await runtime.bus.queue.join()
+            await runtime.actor_consumer.mailbox.join()
+            assert len(await runtime.history.recent()) == 2
+            if outcome == "timeout":
+                monkeypatch.setattr("lunia.resources.store.IMAGE_READ_TIMEOUT", 0.1)
+            release.set()
+            await done.wait()
+
+        monkeypatch.setattr(NapCatClient, "run", receive)
+        monkeypatch.setattr(NapCatClient, "call_api", api)
+        await runtime.run()
+        history = HistoryStore(Path("data/actors/offline-actor/history.db"))
+        await history.start()
+        try:
+            rows = await history.conversation(ConversationKey.of(received[0]), after=0)
+            assert [
+                item.event.payload.message_id
+                for _, item in rows
+                if isinstance(item.event, MessageEvent)
+            ] == ["42", "43", "51", "52"]
+            assert png not in str(rows) and "感知失败" not in str(rows)
+            notes = [
+                e.event.payload
+                for _, e in rows
+                if isinstance(e.event, ObservationEvent)
+            ]
+            assert reads == [notes[0].resource_id] * 2
+            if outcome == "ok":
+                assert [n.description for n in notes] == [
+                    "我觉得有点眼熟。",
+                    "再看一眼，我想起了昨天。",
+                ]
+                assert [e.event.kind for _, e in rows] == [
+                    "chat.message",
+                    "chat.message",
+                    "actor.observation",
+                    "chat.message",
+                    "actor.observation",
+                    "chat.message",
+                ]
+                first = rows[0][1]
+                assert isinstance(first.event, MessageEvent)
+                image = first.event.payload.segments[0]
+                assert isinstance(image, ImageSegment) and image.resource_id
+                assert all(
+                    n.resource_id == image.resource_id
+                    and n.source_event_id == first.event_id
+                    for n in notes
+                )
+                restored = await Context(2).sync(history, ConversationKey.of(first))
+                assert "[我的感知] 再看一眼，我想起了昨天。" in str(restored[0])
+                assert "有点眼熟" not in str(restored) and png not in str(restored)
+            else:
+                assert [n.description for n in notes] == ["我觉得有点眼熟。"]
+        finally:
+            await history.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 6))
+    assert sent == ["让我看看～", "继续"]
+    assert png not in caplog.text
+    assert "status=interrupted" in caplog.text
+    raw = [m for m in caplog.messages if m.startswith("LLM RAW REQUEST")]
+    responses = [m for m in caplog.messages if m.startswith("LLM RAW RESPONSE")]
+    parsed = [m for m in caplog.messages if m.startswith("LLM FORMATTED")]
+    assert len(raw) == len(responses) == len(requests)
+    ids = [m.split()[3] for m in raw]
+    assert len(set(ids)) == len(raw)
+    assert len({m.split()[4] for m in raw}) == 1
+    assert ids == [m.split()[3] for m in responses]
+    assert ids == [m.split()[2] for m in parsed]
+    assert "<speech>丢弃</speech><poke/>" in responses[0]
+    assert "丢弃" not in parsed[0] and "Poke:" not in parsed[0]
+    assert "permission=allowed" in parsed[0] and "status=published" in parsed[0]
+    if outcome != "ok":
+        assert "permission=denied status=ignored reason=unauthorized" in parsed[-1]
+    assert "status=sent" in parsed[0] and "Perceive: parsed" in parsed[0]
+    if outcome == "ok":
+        assert "permission=allowed" in parsed[1] and "status=published" in parsed[1]
+    assert caplog.text.index("HISTORY confirmed") < caplog.text.rindex("status=loading")
+    assert "step=0 continuation=False" in caplog.text
+    assert "step=1 continuation=True" in caplog.text
+    if outcome == "ok":
+        assert "index=#1 stable_resource_id=" in caplog.text
+        assert "mime=image/png bytes=" in caplog.text
+        assert "HISTORY appended kind=actor.observation" in caplog.text
+    assert len(requests) == (3 if outcome == "unsupported" else 2)
+    assert "<observation>" not in str(json.loads(requests[0].content))
+    if outcome == "ok":
+        last_messages = json.loads(requests[-1].content)["messages"]
+        assert "[本次可用：observation]" in last_messages[0]["content"]
+        assert "<observation>" not in last_messages[0]["content"]
+        assert "不要重复" not in str(last_messages[-1])
+        assert "[我的感知] 我觉得有点眼熟。" in last_messages[1]["content"]
+    else:
+        assert "[本次可用：observation]" not in str(json.loads(requests[-1].content))
+    first, second, *_ = [json.loads(req.content) for req in requests]
+    assert "[图片 #1]" in first["messages"][-2]["content"]
+    assert first["messages"][-1]["content"][1] == {
+        "type": "image_url",
+        "image_url": {"url": url},
+    }
+    assert "[我的感知] 我觉得有点眼熟。" in second["messages"][1]["content"]
+    assert "离线行为协议" in first["messages"][0]["content"]
+    assert "[本次可用：perceive]" in first["messages"][0]["content"]
+    assert "[本次可用：observation]" in first["messages"][0]["content"]
+    assert "<perceive>" not in first["messages"][0]["content"]
+    assert first["model"] == second["model"] == "offline-model"
+    assert "离线系统提示词" in second["messages"][0]["content"]
+    assert "让我看看～" in second["messages"][-2]["content"]
+    assert "补充消息" in second["messages"][-3]["content"]
+    if outcome in ("ok", "unsupported"):
+        assert second["messages"][-1]["content"][1] == {
+            "type": "image_url",
+            "image_url": {"url": url},
+        }
+    if outcome != "ok":
+        last = json.loads(requests[-1].content)["messages"][-1]["content"]
+        assert "感知失败" in last and "private details" not in last
+        assert "未提供图片" in last and "请勿猜测" not in last
+        assert {"timeout": "超时", "unsupported": "拒绝", "unavailable": "加载失败"}[
+            outcome
+        ] in last
+
+
+def test_interrupt_during_cleanup_does_not_cancel_close(runtime_config, monkeypatch):
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        closing, release = asyncio.Event(), asyncio.Event()
+        close = runtime.resources.close
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+            await close()
+
+        monkeypatch.setattr(NapCatClient, "run", AsyncMock())
+        monkeypatch.setattr(runtime.resources, "close", slow_close)
+        task = asyncio.create_task(runtime.run())
+        await closing.wait()
+        runtime.interrupt_drain()
+        release.set()
+        await task
+        assert runtime.resources._http.is_closed
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

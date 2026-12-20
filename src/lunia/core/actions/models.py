@@ -1,7 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from lunia.core.actions.segments import OutboundSegment
 from lunia.core.events.models import ConversationType, EventEnvelope
+from lunia.core.identity import MessageKey
 
 
 class Action(Protocol):
@@ -16,7 +18,21 @@ class SendMessage:
     adapter_id: str
     conversation_type: ConversationType
     conversation_id: str
-    content: str
+    segments: tuple[OutboundSegment, ...]
+    account_id: str = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class RecallMessage:
+    adapter_id: str
+    target: MessageKey
+
+
+@dataclass(frozen=True, slots=True)
+class RecallAccepted:
+    """平台已受理。实际撤回由独立的 RecallEvent 确认。"""
+
+    target: MessageKey
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +41,7 @@ class Poke:
     conversation_type: ConversationType
     conversation_id: str
     user_id: str
+    account_id: str = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,4 +52,4 @@ class SendMessageResult:
     feedback: EventEnvelope | None = field(default=None, compare=False)
 
 
-type ActionResult = SendMessageResult | None
+type ActionResult = SendMessageResult | RecallAccepted | None

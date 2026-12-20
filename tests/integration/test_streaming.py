@@ -117,13 +117,18 @@ async def offline_manager(
         yield manager, requests
 
 
-@pytest.mark.parametrize("debug_enabled", [False, True])
+@pytest.mark.parametrize("context", [False, True])
+@pytest.mark.parametrize("output", [False, True])
 def test_text_callback_precedes_stream_end_and_turn_commit(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    debug_enabled: bool,
+    context: bool,
+    output: bool,
 ) -> None:
-    monkeypatch.setenv("LUNIA_DEBUG", "1" if debug_enabled else "0")
+    monkeypatch.delenv("LUNIA_LLM_RAW", raising=False)
+    monkeypatch.setenv("LUNIA_DEBUG", "1")
+    monkeypatch.setenv("LUNIA_LLM_PROMPT_CONTEXT", str(int(context)))
+    monkeypatch.setenv("LUNIA_LLM_OUTPUT", str(int(output)))
     caplog.set_level(logging.DEBUG, logger="lunia")
 
     async def scenario() -> None:
@@ -141,6 +146,10 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
             yield chunk({"content": "Hel"})
             # The HTTP body is still open and has not produced its remaining bytes.
             assert events == [TextDelta("Hel")]
+            assert (
+                "LLM STREAM" not in caplog.text
+                and "LLM RAW RESPONSE" not in caplog.text
+            )
             yield chunk({"content": "lo"}, finish="stop")
             yield chunk(usage=True)
             yield DONE
@@ -177,18 +186,18 @@ def test_text_callback_precedes_stream_end_and_turn_commit(
 
     asyncio.run(scenario())
 
-    debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
-    assert sum(entry.startswith("LLM 请求") for entry in debug) == int(debug_enabled)
-    stream_responses = [entry for entry in debug if entry.startswith("LLM 流式响应")]
-    assert len(stream_responses) == int(debug_enabled)
-    if debug_enabled:
-        assert "Hello" in stream_responses[0]
-    info = [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelno == logging.INFO and r.name == "lunia.llm.protocols.openai"
+    logs = [
+        r.getMessage() for r in caplog.records if r.name == "lunia.llm.protocols.openai"
     ]
-    (entry,) = info
+    assert ("[1] system\nSystem" in caplog.text) == context
+    assert ("[2] user\nHello" in caplog.text) == context
+    deltas = [
+        line.split("\n", 1)[1] for line in logs if line.startswith("LLM RAW RESPONSE")
+    ]
+    assert deltas == (["Hello"] if output else [])
+    assert "LLM 流式响应" not in caplog.text
+    entry = logs[-1]
+    assert all(entry.split()[2] in line for line in logs)
     assert MODEL in entry and "finish_reason=stop" in entry
     assert "total_tokens=6" in entry and "elapsed=" in entry
 
@@ -426,8 +435,11 @@ def test_protocol_rejects_invalid_stream(
     "mode", ["close", "network", "callback", "cancel-read", "cancel-callback"]
 )
 def test_stream_cleanup_and_interrupted_turn(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+    monkeypatch: pytest.MonkeyPatch, mode: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setenv("LUNIA_LLM_RAW", "1")
+    caplog.set_level(logging.INFO, logger="lunia")
+
     async def scenario() -> None:
         blocked = asyncio.Event()
         error = RuntimeError("callback failed")
@@ -485,6 +497,15 @@ def test_stream_cleanup_and_interrupted_turn(
             assert not session.lock.locked()
 
     asyncio.run(scenario())
+
+    (response,) = [msg for msg in caplog.messages if msg.startswith("LLM RAW RESPONSE")]
+    status = {
+        "network": "failed",
+        "close": "interrupted",
+        "callback": "interrupted",
+    }.get(mode, "cancelled")
+    assert f"status={status}" in response
+    assert response.endswith("\npartial")
 
 
 @pytest.mark.parametrize(

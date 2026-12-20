@@ -47,7 +47,7 @@ class EventEnvelope:
 对应 `post_type in ("message", "message_sent")`，以及出站成功后的内部回流事件：
 
 - 普通入站消息操作者为发送者 `user_id`；本账号自发上报（`message_sent`）操作者固定为 `self_id`，且私聊时若上报携带 `target_id`，`conversation_id` 会取 `target_id` 以正确归属目标会话。
-- 经 `NapCatMessageProvider.send_message()` 发送成功并拿到有效 `message_id` 时，`NapCatAdapter._on_message_sent()` 会构造 `actor_id == account_id` 的纯文本 `MessageEvent` 回流至 `EventBus`，使 `Actor` 与观测日志即使在平台未开启 `message_sent` 上报时也能统一感知自身发言。
+- 经 `NapCatMessageProvider.send_message()` 发送成功并拿到有效 `message_id` 时，`NapCatAdapter._on_message_sent()` 会构造 `actor_id == account_id` 的结构化 `MessageEvent` 回流至 `EventBus`，使 `Actor` 与观测日志即使在平台未开启 `message_sent` 上报时也能统一感知自身发言。
 - 载荷包含 `message_id: str` 和 `segments: tuple[MessageSegment, ...]`。昵称取 `sender.nickname`，别名在群聊中取 `sender.card`，私聊中取 `sender.remark`。
 
 `parse_segments` 只处理消息段数组，不解析字符串形式的 CQ 码。
@@ -56,15 +56,16 @@ class EventEnvelope:
 | --- | --- | --- |
 | `text` | `text: str` | 文本内容 |
 | `at` | `target_id: str` | 取 `data.qq`，`all` 表示全体成员 |
-| `reply` | `message_id: str` | 被引用消息 ID（当前不递归展开原消息） |
-| `image` | `file`、`url` | 可空字符串，保留图片位置信息 |
+| `face` | `face_id: str` | 原生表情 ID，独立于图片资源 |
+| `reply` | `message_id: str` | 被引用消息 ID，模型上下文按预算展开 |
+| `image` | `file`、`url`、`file_id`、`resource_id` | 发送反馈保留原资源 ID |
 | `record` | `file`、`url`、`path` | 可空字符串，保留语音位置信息 |
 | `video` | `file`、`url` | 可空字符串，保留视频位置信息 |
 | `forward` | `forward_id: str` | 合并转发 ID，不展开内部消息 |
 | `json` | `data: str \| Mapping[str, JsonValue]` | 保留 JSON 卡片内容 |
 | `unknown` | `original_type: str`、`data: JsonValue` | 保留未识别类型及其原始数据 |
 
-图片、语音、视频消息段目前只保留位置字段，不下载或解析媒体内容；在 `Actor` 主链路中当前统一以纯字符串占位进入感知，尚未接入按需多模态观察。JSON 卡片的 `data` 字段若既不是字符串也不是字典，会归为 `original_type="json"` 的 `UnknownSegment`。解析 JSON 卡片和未知段时，字典会转为只读映射（`MappingProxyType`），列表转为元组，保持事件整体不可变。
+感知层为媒体登记资源，已有 `resource_id` 时直接复用。图片支持按需感知。JSON 卡片的 `data` 字段若既不是字符串也不是字典，会归为 `original_type="json"` 的 `UnknownSegment`。解析 JSON 卡片和未知段时，字典会转为只读映射（`MappingProxyType`），列表转为元组，保持事件整体不可变。
 
 ### 戳一戳：`chat.poke`
 
@@ -87,7 +88,7 @@ class EventEnvelope:
 | `sender_id` | `str \| None` | 原消息发送者（从 `user_id` 转换） |
 | `sender_name`、`sender_alias` | `str \| None` | 解析时为 `None`，可由缓存补全 |
 
-撤回事件不包含原消息正文，目前也没有持久化的角色历史存储。
+撤回事件不包含原消息正文。`RecallAccepted` 只表示平台受理。真实通知经 EventBus 追加到 History，保留原消息。
 
 ## 从上报到消费者
 
@@ -115,7 +116,7 @@ class EventEnvelope:
 
 ### 队列、异常与停止
 
-- **满队拒收**：总线队列默认容量 `1024`。`publish()` 非阻塞入队，成功返回 `True`；队列满时不抛 `asyncio.QueueFull`，而是递增 `dropped_events`、在第 1 次及每 10 次拒收时记录警告并返回 `False`。
+- **满队拒收**。总线队列默认容量 `1024`。`publish()` 返回 `True` 仅表示进入总线。满队时逐条记录 `event_id` 和原因，递增 `dropped_events` 并返回 `False`。NapCat 的 `on_event()` 透传该结果，未形成信封时返回 `None`，客户端只统计明确拒收。
 - **总线状态异常**：总线未运行（`not _accepting`）或后台投递任务已取消、报错、意外结束时，`publish()` 会抛出 `RuntimeError` 并交给发布者处理。
-- **异常隔离**：单个 `EventReceiver` 抛异常（例如某个 `AsyncConsumer` 邮箱满抛出 `asyncio.QueueFull`）时，`EventDispatcher` 记录异常并继续投递其余订阅者；异步处理器内部抛出的异常由 `AsyncConsumer.run()` 捕获记录，失败事件不重投。
+- **分发与处理**。至少一个订阅者且全部接收时 `dispatch()` 返回 `True`，兼容无返回值的同步接收者。无订阅者、任一拒收或异常均计入总线 `dispatch_failures`，单个接收者失败不阻止后续投递。`AsyncConsumer.receive()` 非阻塞入邮箱，满载或停止时返回 `False`。处理器异常单独记录，失败不重投。入队、分发和邮箱接收均不证明入库成功。
 - **排空与关闭**：先停止外部上报，保留 API 回包。完成已登记响应及其自身反馈后再停总线和感知消费者。详见[运行时排空顺序](architecture.md#启动与逆序排空释放)。

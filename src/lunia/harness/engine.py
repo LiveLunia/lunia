@@ -4,12 +4,9 @@ from dataclasses import replace
 from lunia.llm import LLMManager
 from lunia.llm.aggregator import StreamAggregator
 from lunia.llm.models import LLMRequest, LLMResponse, Message, Usage
-from lunia.logging import get_opt_in_debug_logger, opt_in_debug_enabled
 from lunia.tools.executor import ToolExecutor
 
 from .models import HarnessResult, StreamHandler
-
-logger = get_opt_in_debug_logger(__name__)
 
 
 def add_usage(left: Usage, right: Usage) -> Usage:
@@ -67,10 +64,7 @@ class HarnessEngine:
                 if on_event is not None:
                     await on_event(event)
 
-        response = aggregator.build()
-        if opt_in_debug_enabled():
-            logger.debug("LLM 流式响应 %r", response)
-        return response
+        return aggregator.build()
 
     async def run(
         self,

@@ -10,6 +10,7 @@ from lunia.core.events.codec import decode_event, encode_event
 from lunia.core.events.models import (
     AtSegment,
     EventEnvelope,
+    FaceSegment,
     ForwardSegment,
     ImageSegment,
     JsonSegment,
@@ -42,6 +43,22 @@ def _message(*segments: MessageSegment) -> MessageEvent:
         timestamp=123,
         payload=MessagePayload("42", segments),
     )
+
+
+def test_legacy_media_without_resource_references():
+    original = EventEnvelope(
+        _message(
+            ImageSegment("image", None),
+            RecordSegment("voice", None, None),
+            VideoSegment(None, "url"),
+        ),
+        "main",
+    )
+    encoded = json.loads(encode_event(original))
+    for segment in encoded["event"]["payload"]["segments"]:
+        del segment["resource_id"]
+        del segment["file_id"]
+    assert decode_event(json.dumps(encoded)) == original
 
 
 def test_envelope_generates_unique_uuid7_per_instance() -> None:
@@ -118,6 +135,7 @@ def test_invalid_id_rejected_on_creation_and_decode(event_id: str) -> None:
             ForwardSegment("合并转发"),
             JsonSegment('{"标题":"卡片"}'),
             JsonSegment({"对象": {"空": None, "数字": 1.5, "开关": False}}),
+            FaceSegment("14"),
             UnknownSegment("face", {"id": 7, "名称": "微笑"}),
         ),
         _message(),
@@ -224,3 +242,9 @@ def test_truncated_json() -> None:
     encoded = encode_event(EventEnvelope(_message()))
     with pytest.raises(json.JSONDecodeError):
         decode_event(encoded[:-1])
+
+
+def test_legacy_envelope_cannot_prove_lunia_sent():
+    fields = json.loads(encode_event(EventEnvelope(_message(TextSegment("旧消息")))))
+    del fields["lunia_sent"]
+    assert not decode_event(json.dumps(fields)).is_lunia_message

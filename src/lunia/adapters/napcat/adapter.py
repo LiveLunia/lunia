@@ -8,22 +8,26 @@ from lunia.core.events.models import (
     EventEnvelope,
     MessageEvent,
     MessagePayload,
-    TextSegment,
+    MessageSegment,
     UnknownSegment,
 )
+from lunia.core.history.store import HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.logging import get_logger
+from lunia.resources.store import ResourceStore
 
 from .api import NapCatAPI
 from .client import NapCatClient
 from .parser import parse_chat
-from .provider import (
+from .providers import (
     NapCatConversationProvider,
+    NapCatGroupProvider,
     NapCatMessageProvider,
     NapCatUserProvider,
 )
 
 logger = get_logger(__name__)
+MEDIA_HOSTS = ("multimedia.nt.qq.com.cn", "gchat.qpic.cn", "c2cpicdw.qpic.cn")
 
 
 class NapCatAdapter:
@@ -44,25 +48,46 @@ class NapCatAdapter:
             token,
             on_event=self.on_event,
         )
+        self._client.on_disconnect = self._reset_account
         self._api = NapCatAPI(self._client)
+        self._messages = NapCatMessageProvider(
+            self._api,
+            on_message_sent=self._on_message_sent,
+            adapter_id=adapter_id,
+            account=lambda: self._account_id,
+            publish=bus.publish,
+        )
+        group = NapCatGroupProvider(self._api)
         self.providers = AdapterProviders(
-            message=NapCatMessageProvider(
-                self._api,
-                on_message_sent=self._on_message_sent,
-            ),
-            user=NapCatUserProvider(self._api),
+            message=self._messages,
+            user=NapCatUserProvider(self._api, group),
+            group=group,
             conversation=NapCatConversationProvider(self._api),
         )
         self._accepting_events = True
         self._task: asyncio.Task[None] | None = None
 
-    def on_event(self, data: dict[str, Any]) -> None:
-        """同步解析上报并将聊天事件入队。"""
+    def _reset_account(self) -> None:
+        self._account_id = None
+
+    def bind_stores(
+        self, history: HistoryStore, resources: ResourceStore | None = None
+    ) -> None:
+        self._messages.bind_stores(history, resources)
+
+    def on_event(self, data: dict[str, Any]) -> bool | None:
+        """返回聊天事件的总线入队结果，未生成信封时返回 None。"""
         if not self._accepting_events:
             return
 
         try:
             self_id = data.get("self_id")
+            if data.get("notice_type") == "friend_recall" and str(
+                data.get("user_id")
+            ) == str(self_id):
+                if self._account_id != str(self_id):
+                    logger.warning("忽略登录账号未确认或不匹配的自身私聊撤回")
+                    return
             if type(self_id) is int or isinstance(self_id, str):
                 self._account_id = str(self_id)
             event = parse_chat(data)
@@ -83,13 +108,15 @@ class NapCatAdapter:
             event=event,
         )
 
-        _ = self._bus.publish(envelope)
+        if isinstance(event, MessageEvent) and self._messages.defer_echo(envelope):
+            return True
+        return self._bus.publish(envelope)
 
     def _on_message_sent(
         self,
         conversation_type: ConversationType,
         conversation_id: str,
-        content: str,
+        segments: tuple[MessageSegment, ...],
         message_id: str,
     ) -> EventEnvelope | None:
         """将本 Adapter 成功发出的消息合成为自身 MessageEvent 回流至 EventBus。
@@ -100,10 +127,9 @@ class NapCatAdapter:
             logger.warning("自身发送事件创建失败：账号 ID 尚未获取")
             return
 
-        text = TextSegment(text=content)
         payload = MessagePayload(
             message_id=message_id,
-            segments=(text,),
+            segments=segments,
         )
         event = MessageEvent(
             platform="qq",
@@ -121,10 +147,14 @@ class NapCatAdapter:
         envelope = EventEnvelope(
             adapter_id=self.adapter_id,
             event=event,
+            lunia_sent=True,
         )
 
         if not self._bus.publish(envelope):
-            logger.error("自身消息未进入 EventBus event_id=%s", envelope.event_id)
+            logger.error(
+                "自身消息未进入 EventBus，发布被拒绝 event_id=%s", envelope.event_id
+            )
+        # 信封标识待核对的自身消息。即使拒收，也必须让 Actor 等待入库确认。
         return envelope
 
     async def start(self) -> None:

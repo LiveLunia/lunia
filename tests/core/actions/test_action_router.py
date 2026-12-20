@@ -7,6 +7,7 @@ from lunia.core.actions.errors import CapabilityError
 from lunia.core.actions.executor import ActionExecutor
 from lunia.core.actions.models import Action, Poke, SendMessage, SendMessageResult
 from lunia.core.actions.router import ActionRouter
+from lunia.core.events.models import TextSegment
 from lunia.core.providers import AdapterProviders, MessageProvider
 
 
@@ -22,17 +23,25 @@ def test_action_router_routes_by_adapter_id() -> None:
         router.register("napcat-main", AdapterProviders(message=main))
         router.register("napcat-test", AdapterProviders(message=test))
 
-        send = SendMessage("napcat-test", "group", "123456", "你好")
-        poke = Poke("napcat-main", "group", "123456", "2")
+        send = SendMessage(
+            "napcat-test", "group", "123456", (TextSegment("你好"),), account_id="1"
+        )
+        poke = Poke("napcat-main", "group", "123456", "2", account_id="1")
 
         assert await router.execute(send) == SendMessageResult("42")
         assert await router.execute(poke) is None
         main.send_message.assert_not_awaited()
         main.send_poke.assert_awaited_once_with(
-            conversation_type="group", conversation_id="123456", user_id="2"
+            account_id="1",
+            conversation_type="group",
+            conversation_id="123456",
+            user_id="2",
         )
         test.send_message.assert_awaited_once_with(
-            conversation_type="group", conversation_id="123456", content="你好"
+            account_id="1",
+            conversation_type="group",
+            conversation_id="123456",
+            segments=(TextSegment("你好"),),
         )
         test.send_poke.assert_not_awaited()
 
@@ -42,8 +51,13 @@ def test_action_router_routes_by_adapter_id() -> None:
 @pytest.mark.parametrize(
     ("action", "capability"),
     [
-        (SendMessage("target", "private", "2", "你好"), "消息发送"),
-        (Poke("target", "private", "2", "2"), "戳一戳"),
+        (
+            SendMessage(
+                "target", "private", "2", (TextSegment("你好"),), account_id="1"
+            ),
+            "消息发送",
+        ),
+        (Poke("target", "private", "2", "2", account_id="1"), "戳一戳"),
     ],
 )
 def test_action_router_reports_target_missing_capability(
@@ -67,7 +81,9 @@ def test_action_router_registration_and_unknown_adapter() -> None:
     provider = AsyncMock(spec=MessageProvider)
     provider.send_message.return_value = SendMessageResult("42")
     providers = AdapterProviders(message=provider)
-    action = SendMessage("target", "private", "2", "你好")
+    action = SendMessage(
+        "target", "private", "2", (TextSegment("你好"),), account_id="1"
+    )
     router.register("target", providers)
 
     with pytest.raises(ValueError, match="Adapter 已注册: target"):
@@ -81,7 +97,10 @@ def test_action_router_registration_and_unknown_adapter() -> None:
     with pytest.raises(LookupError, match="未找到 Adapter: target"):
         asyncio.run(router.execute(action))
     provider.send_message.assert_awaited_once_with(
-        conversation_type="private", conversation_id="2", content="你好"
+        account_id="1",
+        conversation_type="private",
+        conversation_id="2",
+        segments=(TextSegment("你好"),),
     )
 
 
@@ -90,7 +109,7 @@ def test_action_router_forwards_action_and_providers(
 ) -> None:
     router = ActionRouter()
     providers = AdapterProviders()
-    action = Poke("target", "private", "2", "2")
+    action = Poke("target", "private", "2", "2", account_id="1")
     execute = AsyncMock(return_value=None)
     monkeypatch.setattr(ActionExecutor, "execute", execute)
     router.register("target", providers)

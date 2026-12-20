@@ -33,10 +33,10 @@ Lunia 是面向持续存在的虚拟角色的事件驱动框架，长期目标�
 | --- | --- |
 | `config.py`、`config.example.yaml` | R2 最小 YAML 运行配置加载器。在启动入口校验 `napcat`、`llm`（多 Provider、多模型别名与模型级默认 `generation` 参数）、`harness.max_turns`、`actor` 字段及跨节引用；密钥仅在 YAML 中声明环境变量名并从进程环境读取，隐藏于 `repr`。 |
 | `actor/` | `actor.py` 持有角色状态、感知与响应策略，协调会话快照和单个响应任务。`perception.py` 负责去重、感知补全、入库和展示。`context.py` 从 History 增量组装模型输入。 |
-| `adapters/napcat/` | 维护 WebSocket 连接（Bearer 鉴权、重连、`echo` 请求匹配）、将受支持 OneBot 上报（`message`、`message_sent`、戳一戳、撤回）解析为不可变 `ChatEvent`、按 6 个分类提供 108 个 `NapCatAPI` 方法；通过 `NapCatMessageProvider` / `NapCatUserProvider` / `NapCatConversationProvider` 暴露能力，并在消息发送成功后通过 `_on_message_sent` 将自身消息合成为 `MessageEvent` 回流至 `EventBus`。 |
+| `adapters/napcat/` | 维护 WebSocket 连接（Bearer 鉴权、重连、`echo` 请求匹配）、将受支持 OneBot 上报（`message`、`message_sent`、戳一戳、撤回）解析为不可变 `ChatEvent`、按 6 个分类提供 108 个 `NapCatAPI` 方法；通过 `NapCatMessageProvider` / `NapCatUserProvider` / `NapCatGroupProvider` / `NapCatConversationProvider` 暴露能力，并在消息发送成功后通过 `_on_message_sent` 将自身消息合成为 `MessageEvent` 回流至 `EventBus`。 |
 | `core/events/` | 定义不可变聊天事件与 `EventEnvelope`，提供有界 FIFO 事件总线 `EventBus`、按 `event.kind` 同步派发的 `EventDispatcher`，以及各自带独立邮箱串行执行的 `AsyncConsumer`。 |
 | `core/history/` | `HistoryStore` 以 SQLite（WAL）追加保存角色感知的事件信封。全局近期查询按创建时间排序，会话增量查询按入库顺序读取。 |
-| `core/actions/`、`core/providers.py` | 定义 `AdapterProviders`（`message` / `user` / `conversation`）能力集合与 `SendMessage` / `Poke` 行动模型；`ActionRouter` 按 `adapter_id` 定位实例能力，`ActionExecutor` 分发执行；错误类型定义在 `core/actions/errors.py`。 |
+| `core/actions/`、`core/providers/` | 定义 `AdapterProviders`（`message` / `user` / `conversation` / `group`）能力集合与结构化 `SendMessage` / `RecallMessage` / `Poke` 行动模型；`ActionRouter` 按 `adapter_id` 定位实例能力，`ActionExecutor` 分发执行；错误类型定义在 `core/actions/errors.py`。 |
 | `resolvers/`、`core/cache.py` | `core/cache.py` 提供基于单调时钟的 TTL + LRU 有界内存缓存（`UserNameCache` 默认 600s/4096，`ConversationCache` 默认 600s/1024）；`resolvers/event.py` 提供共享补全函数 `resolve_event()`，协同 `UserNameResolver` 与 `ConversationResolver` 返回补全后的 `EventEnvelope` 副本，不修改原始事件。 |
 | `formatters/` | 纯字符串呈现层，无资源读取、网络查询或模型调用：`ui.py` 维护 `PLATFORM_NAMES`、位置/昵称/消息段格式化及带 `<-` 标记的观测格式 `format_chat_event()`；`actor.py` 复用基础规则提供无方向标记、面向角色视角（`你` / `自己`）的 `format_actor_event()`。 |
 | `harness/` | 会话执行与工程并发层：`SessionStore` 按 `SessionKey` 隔离进程内 `Session` 与 `asyncio.Lock`；`models.py` 定义 `PromptPosition`、`PromptInjection`、`HarnessResult`、`Turn`；`HarnessEngine` 通过 `complete`/`stream` 双路径共享工具循环；`ConvService` 负责动态组装 `PromptInjection`、整轮 `Turn` 原子提交与窗口裁剪。 |
@@ -87,7 +87,7 @@ Actor 维护单一主要活动和焦点。感知其他会话时保留当前 Focu
   - `Context` 首次从 History 倒序分页恢复近期轮次，此后只读取追加表中游标之后的事件。`rowid` 仅用于进程内同步，重启后重新定位。`format_actor_events()` 延续上一批末尾的时间与环境，保留每块的 `event_ids`。同批连续外部感知合并为 `user`，连续自身行为合并为 `assistant`，跨请求保留已提交消息。
   - 连续外部经历及其后的连续自身行为构成一轮。保留最近 `max_turns` 个完成轮次和未回应的尾部。裁剪后只补全新窗口首条的时间和环境。
   - Speech 发送后只收集有效反馈的消息 ID，后续指令无需等待入库。整轮结束后按会话和消息 ID 查询 History，未确认时等待感知通知再查，整轮共享 10 秒期限。超时会记录错误并终止响应任务，由 Runtime 清理，不补投、不重发。缺少反馈时记录警告，无法保证入库。
-  - 自身消息按会话及平台消息 ID 去重。Poke 和撤回依靠平台通知，自身 Poke 仅按信封 ID 去重。自身行为不触发响应。History 保留感知提交顺序，不按平台时间重排。模型原文、Intent 和提示词不入史。
+  - 自身消息按会话及平台消息 ID 去重。发送期间暂存同会话的自身消息上报，优先发布保留结构段和资源身份的发送反馈。仅本次运行中持有发送凭据且经 History 核实的自身群聊或私聊消息可申请撤回。自身私聊撤回按 Adapter、登录账号和消息 ID 反查唯一的 Lunia 发送记录，归属不明或冲突时忽略通知。Poke 和撤回依靠平台通知，自身 Poke 仅按信封 ID 去重。自身行为不触发响应。History 保留感知提交顺序，不按平台时间重排。模型原文、Intent 和提示词不入史。
 
 ### Resolver、Formatter 与 Actor 的分离关系
 
@@ -138,9 +138,9 @@ R2 阶段明确将「原始事件」「感知补全」与「纯字符串呈现�
 
 | 来源类型 | `register()` 检查 | `ResourceStore.read()` 行为 | OpenAI `ImagePart` 转换路径 | `remove()` 影响 |
 | --- | --- | --- | --- | --- |
-| `URLSource(url)` | 不下载，不占 `max_memory` | `httpx` 流式 GET（禁重定向、`15s` 单段 / `30s` 总超时、流式截断超限） | **URL 直传**：仅 `get()` 取出 URL，不调用 `read()` | 仅移除索引 |
+| `URLSource(url)` | 不下载，不占 `max_memory` | `httpx` 流式 GET（禁重定向、`15s` 单段 / `30s` 总超时、流式截断超限） | `read_with_mime()` 限量读取，未声明类型时使用响应 Content-Type，校验后编码为 Base64 | 仅移除索引 |
 | `FileSource(path)` | 不读盘，不占 `max_memory` | `asyncio.to_thread` 最多读 `max_size + 1` 字节，超限报错 | 校验有效 `image/*` MIME 后 `read()` 并 Base64 编码 | 仅移除索引，不删磁盘文件 |
-| `BytesSource(data)` | 立即校验 `max_size` 与 `max_memory` | 直接返回内存 `bytes` | 校验有效 `image/*` MIME 后 `read()` 并 Base64 编码 | 移除索引并释放内存配额 |
+| `BytesSource(data)` | 立即校验 `max_size` 与 `max_memory`，相同内容独立登记并共享存储 | 直接返回内存 `bytes` | 校验有效 `image/*` MIME 并 Base64 编码 | 最后一项移除时释放内存配额 |
 
 容量与并发控制：默认 `max_size=10 MiB`、`max_resources=4096`、`max_memory=32 MiB`、`max_concurrent_reads=4`；`close()` 清空索引与配额，并通过 `asyncio.shield` 幂等关闭底层 `httpx.AsyncClient`。
 

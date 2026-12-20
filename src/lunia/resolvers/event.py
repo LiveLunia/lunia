@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-from lunia.core.events.models import EventEnvelope
+from lunia.core.events.models import EventEnvelope, ObservationEvent
 from lunia.core.providers import AdapterProviders
 
 from .conversation import ConversationResolver
@@ -20,6 +20,8 @@ async def resolve_event(
     缺少 adapter_id 或对应 Provider 时仅做缓存补全；不原地修改原始事件。
     """
     event = envelope.event
+    if isinstance(event, ObservationEvent):
+        return envelope
 
     if envelope.adapter_id is not None:
         providers = providers_by_adapter.get(envelope.adapter_id)

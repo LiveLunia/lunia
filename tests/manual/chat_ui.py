@@ -4,7 +4,7 @@ import os
 from lunia.adapters.napcat.adapter import NapCatAdapter
 from lunia.core.events.bus import EventBus
 from lunia.core.events.dispatcher import EventDispatcher
-from lunia.core.events.models import EventEnvelope, EventKind
+from lunia.core.events.models import EventEnvelope, EventKind, ObservationEvent
 from lunia.formatters.ui import format_chat_event
 from lunia.logging import get_logger, setup_logging
 
@@ -13,7 +13,8 @@ logger = get_logger("lunia.test.chat_ui")
 
 def on_chat_ui(envelope: EventEnvelope) -> None:
     """显示事件文本"""
-    logger.info(format_chat_event(envelope.event))
+    if not isinstance(envelope.event, ObservationEvent):
+        logger.info(format_chat_event(envelope.event))
 
 
 async def main() -> None:

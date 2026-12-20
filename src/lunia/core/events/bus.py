@@ -2,6 +2,7 @@ import asyncio
 
 from lunia.logging import get_logger
 
+from .delivery import DeliveryLog, reserved
 from .dispatcher import EventDispatcher
 from .models import EventEnvelope
 
@@ -17,8 +18,10 @@ class EventBus:
         maxsize: int = 1024,
     ) -> None:
         self.dispatcher = dispatcher
+        self.delivery = DeliveryLog()
         self.queue: asyncio.Queue[EventEnvelope] = asyncio.Queue(maxsize=maxsize)
         self.dropped_events = 0
+        self.dispatch_failures = 0
         self._task: asyncio.Task[None] | None = None
         self._accepting = False
 
@@ -39,11 +42,10 @@ class EventBus:
         if self._task is None:
             raise RuntimeError("EventBus 尚未启动")
 
+        if self._task.cancelling() or self._task.cancelled():
+            raise RuntimeError("EventBus 投递任务已取消")
         if not self._task.done():
             return
-
-        if self._task.cancelled():
-            raise RuntimeError("EventBus 投递任务已取消")
 
         exc = self._task.exception()
         if exc is not None:
@@ -53,24 +55,28 @@ class EventBus:
 
     def publish(self, envelope: EventEnvelope) -> bool:
         """非阻塞入队；返回是否成功入队"""
-        if not self._accepting:
-            raise RuntimeError("EventBus 未运行")
-
-        self._check_worker()
-
         try:
+            if not self._accepting:
+                raise RuntimeError("EventBus 未运行")
+            self._check_worker()
+            if reserved(envelope, self.queue.qsize(), self.queue.maxsize):
+                raise asyncio.QueueFull
             self.queue.put_nowait(envelope)
+        except RuntimeError as exc:
+            self.delivery.record(envelope.event_id, dispatch="rejected")
+            logger.error("EventBus 拒收 event_id=%s reason=%s", envelope.event_id, exc)
+            raise
         except asyncio.QueueFull:
+            self.delivery.record(envelope.event_id, dispatch="rejected")
             self.dropped_events += 1
-
-            if self.dropped_events == 1 or self.dropped_events % 10 == 0:
-                logger.warning(
-                    "EventBus 队列已满, 拒收事件: event_type=%s, dropped_events=%d",
-                    envelope.event.kind,
-                    self.dropped_events,
-                )
+            logger.warning(
+                "EventBus 队列已满，拒收 event_id=%s dropped_events=%d",
+                envelope.event_id,
+                self.dropped_events,
+            )
             return False
 
+        self.delivery.record(envelope.event_id, dispatch="queued")
         return True
 
     async def _run(self) -> None:
@@ -79,7 +85,21 @@ class EventBus:
             envelope = await self.queue.get()
 
             try:
-                self.dispatcher.dispatch(envelope)
+                accepted = self.dispatcher.dispatch(envelope)
+                self.delivery.record(
+                    envelope.event_id, dispatch="dispatched" if accepted else "partial"
+                )
+                if not accepted:
+                    self.dispatch_failures += 1
+            except Exception as exc:
+                self.delivery.record(envelope.event_id, dispatch="partial")
+                self.dispatch_failures += 1
+                logger.exception(
+                    "分发器异常退出 event_id=%s reason=%s",
+                    envelope.event_id,
+                    type(exc).__name__,
+                )
+                raise
             finally:
                 self.queue.task_done()
 
@@ -130,3 +150,8 @@ class EventBus:
                 await asyncio.gather(drain, worker, return_exceptions=True)
             finally:
                 self._task = None
+                while not self.queue.empty():
+                    item = self.queue.get_nowait()
+                    self.delivery.record(item.event_id, dispatch="cancelled")
+                    self.queue.task_done()
+                    logger.error("投递中止 event_id=%s", item.event_id)

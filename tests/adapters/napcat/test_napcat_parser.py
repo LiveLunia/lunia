@@ -1,5 +1,4 @@
 from dataclasses import FrozenInstanceError
-from operator import setitem
 from types import MappingProxyType
 
 import pytest
@@ -334,10 +333,11 @@ def test_parse_embedded_json_as_read_only_snapshot(segment_type: str) -> None:
     entries.clear()
     fields["items"] = []
     assert frozen_entries == ({"text": "原始内容"},)
+    # 故意违反只读类型，验证外层与嵌套映射在运行时均拒绝写入。
     with pytest.raises(TypeError):
-        setitem(segment.data, "items", ())  # pyright: ignore[reportCallIssue, reportArgumentType]
+        segment.data["items"] = ()  # pyright: ignore[reportIndexIssue]
     with pytest.raises(TypeError):
-        setitem(frozen_entry, "text", "修改后")
+        frozen_entry["text"] = "修改后"  # pyright: ignore[reportIndexIssue]
 
 
 def test_event_and_envelope_fields_are_frozen() -> None:
@@ -377,5 +377,5 @@ def test_format_segments_displays_placeholders_in_order() -> None:
         UnknownSegment("extension", None),
     )
     assert format_segments(segments) == (
-        "@全体成员 hello\n↳ [引用消息, 尚未展开]\n[图片][语音][视频][合并转发][JSON卡片][extension]"
+        "@全体成员 hello[引用消息] [图片][语音][视频][合并转发][JSON卡片][extension]"
     )

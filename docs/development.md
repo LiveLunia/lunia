@@ -37,6 +37,12 @@ uv run python --version
 
 ### 调试日志能力
 
+排查一次角色响应时，可沿以下路径定位问题。
+
+- **感知展示**由 `actor/perception.py` 在事件入库后调用 `format_actor_event`，复用 `formatters/ui.py` 的会话、名称和消息片段格式。内部 Observation 不在终端重复展示。
+- **模型交互**由 `ResponseLoop` 标识轮次和感知续接。Actor 提供注入项，`ConvService.generate` 组装消息，`HarnessEngine` 逐步调用 `LLMManager`。最终请求和 SDK 解码文本以 OpenAI 兼容协议客户端为准。
+- **指令处理**发生在 Harness 聚合流事件并回调 Actor 时。Actor 消费 `XMLiteParser.feed` 的结果并执行行为，正常结束或中断时由 `finish` 补充诊断。遇到 Perceive 可提前关闭流，同一分块内的余文仍属于模型输出。
+
 [`lunia.logging`](../src/lunia/logging.py) 在启动时读取环境变量。角色感知 Handler 按 Logger 名称 `lunia.perception` 接收记录，以 `%(message)s` 输出到终端。工程终端与文件 Handler 排除该名称。文件以 UTF-8 追加写入。没有文件时，终端恢复工程输出，确保 `WARNING`、`ERROR` 和异常仍然可见。
 
 | `LUNIA_CONSOLE` | `LUNIA_FILE_LOG` | `LUNIA_DEBUG` | 主终端 | `logs/lunia.log` |
@@ -52,7 +58,15 @@ uv run python --version
 
 `LUNIA_CONSOLE` 的其他取值按 `mixed` 处理。启用文件日志时，如果文件无法打开，启动会报错。感知 Handler 仅负责终端展示，历史记录仍由各自的会话逻辑管理。
 
-LLM 在 `INFO` 级记录请求模型、响应模型、完成原因、用量和耗时。开启 `LUNIA_DEBUG=1` 后，`get_opt_in_debug_logger()` 标记的记录还会提供请求预览、非流式响应正文与工具调用、流式聚合响应及图片元信息。图片预览隐藏 URL、本地路径及 Base64 内容，仅保留图片类型、编码长度或资源元信息。请求预览只组装应用层调试字段，API Key 与鉴权头不会作为字段写入。按需日志仍可包含系统提示词、私聊、工具入参和结果，以及上游异常正文。
+工程日志在 INFO 级保留每次调用的模型、完成原因、用量和耗时。以下两个开关默认关闭，均独立于 DEBUG。文件日志启用时，详细内容只写入对应文件。关闭文件日志后，显式启用的详细内容也会输出到终端。
+
+- `LUNIA_LLM_RAW=1` 将最终消息、参数、图片元信息及 SDK 解码的响应写到 `logs/llm-raw.log`。每次请求结束时合并输出已收到的正文，包括提前关闭时的部分文本。未设置此变量时，仍可用 `LUNIA_LLM_PROMPT_CONTEXT=1` 和 `LUNIA_LLM_OUTPUT=1` 分别打开请求或响应。显式设为 `0` 可覆盖两个旧开关。
+- `LUNIA_LLM_FORMATTED=1` 将 Actor 收到的 XMLite 指令、诊断、授权和行为结果写到 `logs/llm-formatted.log`。正文预览最多 160 个字符。直接调用模型时不经过 Actor，不产生此记录。
+
+用 `request_id` 对照单次调用，用 `turn_id`、`step` 和 `continuation` 跟踪同一轮的感知续接。`interrupted` 表示提前关流，包括 Perceive 交接。`cancelled`、`timeout` 和 `failed` 分别表示取消、超时和失败。历史与感知加载过程跟踪由 `LUNIA_DEBUG=1` 开启。
+
+启用任一详细通道后复用后台日志线程。队列积压达到 64 条时，跳过新增的详细记录并发出工程警告。文件可能包含系统提示词、私聊和工具数据。
+
 
 #### 使用两个 PowerShell 终端
 
@@ -70,7 +84,7 @@ uv run python -m lunia.core.runtime
 Get-Content .\logs\lunia.log -Encoding UTF8 -Tail 50 -Wait
 ```
 
-需要查看 LLM 详细调试时，在第一个终端启动前设置 `$env:LUNIA_DEBUG = '1'`。第二个终端会显示这些新写入的记录。
+需要查看 LLM 详细调试时，在第一个终端启动前设置 `$env:LUNIA_LLM_OUTPUT = '1'`。在第二个终端执行 `Get-Content logs/llm-raw.log -Encoding utf8 -Tail 30 -Wait` 查看模型响应。
 
 ### Runtime 运行与退出行为
 
@@ -164,13 +178,13 @@ Ruff 目标版本为 Python 3.14，行宽 88，排除 `ref/`。pytest 默认收�
 ### 工具调用与流式联调
 
 1. **非流式工具调用（`tests.manual.tool_chat`）**：在当前 PowerShell 终端设置 `TOOL_BASE_URL`、`TOOL_API_KEY` 和 `TOOL_MODEL`，运行 `uv run --with tzdata python -m tests.manual.tool_chat`（`--with tzdata` 提供 Windows 所需的 IANA 时区数据）。输入「请用工具查询 `Asia/Shanghai` 现在几点」并追问「同一时刻纽约是几点」，`HarnessEngine` 自动执行工具并回填结果（每轮最多调用模型 8 次），输出工具调用、回填结果、最终响应、本轮累计 Usage、本轮消息角色顺序和 Session Turn 数。
-2. **流式多轮与工具调用（`tests.manual.stream_chat`）**：设置 `STREAM_BASE_URL`、`STREAM_API_KEY` 和 `STREAM_MODEL`（需支持流式工具调用），运行 `uv run --with tzdata python -m tests.manual.stream_chat`。脚本通过 `StreamHandler` 实时打印 `TextDelta` 增量文本、展示 `get_time` 工具执行过程，并在每轮完成后输出首个文本增量耗时、文本增量计数、整轮耗时与累计 Usage（本轮累计 Usage 取决于 Provider 是否在每步返回用量）。需要查看完整请求和流式聚合响应时可设置 `$env:LUNIA_DEBUG = '1'`。
+2. **流式多轮与工具调用（`tests.manual.stream_chat`）**：设置 `STREAM_BASE_URL`、`STREAM_API_KEY` 和 `STREAM_MODEL`（需支持流式工具调用），运行 `uv run --with tzdata python -m tests.manual.stream_chat`。脚本通过 `StreamHandler` 实时打印 `TextDelta` 增量文本、展示 `get_time` 工具执行过程，并在每轮完成后输出首个文本增量耗时、文本增量计数、整轮耗时与累计 Usage（本轮累计 Usage 取决于 Provider 是否在每步返回用量）。查看完整请求和合并后的响应时可同时开启 `LUNIA_LLM_PROMPT_CONTEXT` 和 `LUNIA_LLM_OUTPUT`。
 
 ### 真实 API 联调验证记录
 
 - **多轮文本与视觉多模态联调（2026-11-29，`LUNIA_DEBUG=1`）**：
   - 通过 OpenAI 兼容接口（`deepseek-flash`）完成连续多轮文本对话，确认 `ConvService` 正确携带历史、`SessionStore` 维持上下文连贯且 `Usage` 与耗时正常记录。
-  - 通过 `vision_chat.py` 验证本地 PNG（`FileSource` 按需读取并 Base64 编码，约 4.3 MB Base64 在调试日志中截断至 64 字符并打印原始长度）与远程 WebP（`URLSource` 直传不下载）的多轮读图与追问。
+  - 通过 `vision_chat.py` 验证本地 PNG（`FileSource` 按需读取并 Base64 编码，日志只展示资源 ID、类型和大小）与远程 WebP的多轮读图与追问。
 - **Native Tool Calling、Harness 工具循环与 Streaming 联调（2026-12-04）**：
   - 通过真实 OpenAI 兼容 API 完成 `tool_chat.py` 与 `stream_chat.py` 联调，验证了工具定义下发、多步顺序工具执行与结果回填、完整 `Turn` 提交、流式 `TextDelta` / `ToolCallDelta` / `StreamEnd` 增量聚合与实时回调，以及整轮 `Usage` 累计行为。
 

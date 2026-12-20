@@ -9,7 +9,7 @@ import websockets
 from lunia.logging import get_logger
 
 logger = get_logger(__name__)
-type RawEventHandler = Callable[[dict[str, Any]], None]
+type RawEventHandler = Callable[[dict[str, Any]], bool | None]
 
 
 class NapCatClient:
@@ -26,6 +26,8 @@ class NapCatClient:
         self.ws = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._on_event = on_event
+        self.rejected_events = 0
+        self.on_disconnect: Callable[[], None] | None = None
 
     async def connect(self):
         """建立与 NapCat 的 ws 连接."""
@@ -91,7 +93,7 @@ class NapCatClient:
             if not future.done():
                 future.set_exception(ConnectionError("NapCat 连接中断"))
 
-    def _handle_message(self, data: dict[str, Any]) -> None:
+    def _handle_message(self, data: dict[str, Any]) -> bool | None:
         """处理接收到的 OneBot 数据."""
         if data.get("echo") is not None:
             echo = data["echo"]
@@ -100,7 +102,7 @@ class NapCatClient:
                 future.set_result(data)
         elif self._on_event is not None:
             # 回调同步解析和入队，接收循环可以继续处理 API 响应。
-            self._on_event(data)
+            return self._on_event(data)
 
     async def _receive_loop(self) -> None:
         """持续接收并解码 ws 数据."""
@@ -113,7 +115,8 @@ class NapCatClient:
                     continue
 
                 if isinstance(data, dict):
-                    self._handle_message(data)
+                    if self._handle_message(data) is False:
+                        self.rejected_events += 1
 
     async def run(self):
         """维持 NapCat 连接与中断重连."""
@@ -133,6 +136,8 @@ class NapCatClient:
                 logger.warning("NapCat 连接异常, 即将重连: %s", exc)
 
             finally:
+                if self.on_disconnect:
+                    self.on_disconnect()
                 self._fail_pending()
                 if self.ws is not None:
                     ws = self.ws
