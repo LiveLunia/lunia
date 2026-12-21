@@ -1,8 +1,8 @@
 # 感知、资源与 XMLite 协议
 
-本文档说明 Lunia `v0.1.0 Preview` 如何将聊天世界整理为角色可读的感知记录、模型如何通过 XMLite 协议表达流式行为，以及图片、引用、合并转发、撤回和本地资源的处理边界。
+本文档说明 Lunia `v0.2.0` 如何将聊天世界整理为角色可读的感知记录、模型如何通过 XMLite 协议表达流式行为，以及图片、引用、合并转发、撤回和本地资源的处理边界。
 
-相关文档：[架构说明](architecture.md) · [安装、配置与调试日志](configuration.md) · [事件说明](events.md)
+相关文档：[架构说明](architecture.md) · [安装、配置与运维指南](configuration.md) · [事件说明](events.md)
 
 ## 感知记录格式
 
@@ -68,12 +68,13 @@
 
 ## 本地持久化与数据边界
 
-所有持久化数据默认按角色 ID 存放在项目运行目录下的 `data/actors/<actor.id>/`：
+所有持久化数据按角色 ID 存放在 `Lunia Home`（默认 `~/.lunia`，可通过 `--home` 或 `LUNIA_HOME` 自定义）下的 `data/actors/<actor.id>/`：
 
-| 路径 | 生命周期 | 内容与约束 |
+| 路径（相对 `Lunia Home`） | 生命周期 | 内容与约束 |
 | --- | --- | --- |
 | `data/actors/<actor.id>/history.db` | 持久保存 | SQLite WAL 追加式事件历史（`chat.message`、`chat.poke`、`chat.recall`、`actor.observation`） |
 | `data/actors/<actor.id>/resources/resources.db` | 持久保存 | 稳定 `resource_id` 索引、来源元数据与持久化状态 |
 | `data/actors/<actor.id>/resources/blobs/` | 持久保存 | 已下载的媒体二进制文件；单文件默认上限 `10 MiB`、并发读取上限 `4`、仅允许 NapCat 媒体域名白名单与 HTTPS 受控读取 |
+| `data/prompts/*.md` | 持久保存 | 四份 Markdown 提示词（`system.md`、`personality.md`、`perception.md`、`xmlite.md`）；兼容 `config.yaml` 旧版内联提示词 |
 | 进程内存 `Context` / `ShortIndex` | 进程内（重启恢复） | 最多保留 `128` 个活跃会话 LRU，重启后从 `history.db` 按 `max_turns` 恢复 |
 | `TurnQuotes` / `TurnForwards` / `PromptInjection` | 单轮 / 单次请求 | 仅附加到当次模型调用，响应结束后释放，不写入 `history.db` |

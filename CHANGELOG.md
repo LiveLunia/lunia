@@ -2,6 +2,62 @@
 
 记录 Lunia 的主要功能更新与变更，采用 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格组织。
 
+## [0.2.0] - 2026-12-21
+
+引入内置本地 WebUI 管理工作台、独立角色子进程监督与统一 `Lunia Home` 用户数据目录治理，支持以 Python 安装包形式开箱运行（无需运行期 Node.js 环境）。
+
+### 新增
+
+- **原生本地 WebUI 管理工作台**：
+  - 随 Python wheel 与 sdist 内置生产构建前端（`lunia/static/`）及本地离线 WOFF2 字体，由 FastAPI 同源托管，提供提示词编辑与上下文预览、可视化配置中心、运行状态浮窗、实时日志流、轮次检查器与管理设置页面。
+  - 正式构建默认关闭模拟模式并隐藏尚未接入后端的原型入口（Studio、插件管理、Lab、Benchmark 与动态注入编辑暂未正式开放）。
+- **单管理员密码认证与持久化会话**：
+  - 首次启动管理服务时自动在终端一次性打印随机管理密码，后端使用 Argon2id 哈希存储凭据，并以服务端 SQLite 会话表（仅存令牌摘要）配合 `HttpOnly` Cookie 维持登录状态。
+  - 支持常规 12 小时会话与勾选「保持登录」后的 30 天跨重启持久会话；实施本机回环 Host/Origin 校验与登录失败限流（60 秒内连续 5 次触发 429）。
+  - 在 WebUI 修改密码或执行 `lunia reset-password` 时，通过单事务立即撤销全部现有会话。
+- **常驻管理服务与独立 Runtime 子进程监督**：
+  - 新增 `Application`（Runtime Supervisor）与独立子进程入口 `lunia.worker`，管理服务启动后默认不自动运行角色，每次启动创建全新隔离角色子进程，配置校验失败或角色异常退出均反馈至面板而不影响管理服务可用性。
+  - 管理进程与角色子进程通过 `stdin` 管道（发送优雅排空指令或强制结束）与 `stdout` JSON 行 IPC（回传状态、脱敏日志、轮次详情与错误）协作，支持 WebUI 启动、优雅停止、二次点击强制终止与重启。
+  - 引入 `<Lunia Home>/data/runtime.lock` 排他锁，防止在同一 Home 下同时运行多个角色写入进程。
+- **图形化服务商、模型与本地密钥管理**：
+  - 支持在 WebUI 中新增、修改、删除及启用/禁用多个 OpenAI 兼容服务商、编辑模型路由别名与默认生成参数、配置 NapCat 地址与角色回应策略；后端基于 `ruamel.yaml` 保留手工注释与字段顺序，结合全局修订号校验（防并发覆盖）原子写回 `config.yaml`。
+  - 新增目标绑定的本地密钥保存（`<Lunia Home>/data/private/secrets.json`，自动收敛文件访问权限），支持写入、替换、清除与脱敏预览（长密钥最多显示前三后四），同时兼容 `config.yaml` 声明的外部环境变量来源；修改服务商地址或 NapCat 连接目标时自动解除旧密钥绑定。
+  - 新增受限服务商连通性测试（`POST /api/v1/config/test`），向目标 `/models` 发起验证请求，仅允许公网 HTTPS 或本机回环地址，防止重定向与代理误用。
+- **四份 Markdown 提示词与注入开关**：
+  - 新增 `<Lunia Home>/data/prompts/` 下的四份独立 Markdown 提示词副本（`system.md`、`personality.md`、`perception.md`、`xmlite.md`），首次启动由内置模板自动初始化，并在 WebUI 提供编辑器与实时组装预览；完整兼容 `v0.1.0` 在 `config.yaml` 内联书写提示词的旧配置。
+  - `actor.injections` 每项支持可选布尔开关 `enabled`（默认 `true`），便于无损停用单条请求级注入。
+- **实时运行日志流与结构化轮次检查**：
+  - 管理服务在内存中维护当前角色实例的有界 `Observations`（近期 200 条日志、100 条模型请求记录），经 WebSocket `/api/v1/ws/logs` 推送历史回放与实时日志，自动脱敏密钥、凭据头、内嵌 URL 与长编码串。
+  - 新增结构化轮次追踪接口（`/api/v1/turns` 与 `/api/v1/turns/{turn_id}`），展示每步模型、服务商、状态、耗时、Token 用量与结束原因；显式开启 `LUNIA_LLM_RAW=1`（或细粒度提示词/输出开关）时可进一步查看可读输出、原始流式响应与请求快照。
+- **统一 `Lunia Home` 与 Python 分发构建**：
+  - 新增 `paths.py` 统一管理用户数据根目录（解析顺序 `--home` > `LUNIA_HOME` > `~/.lunia`），自动初始化目录树与默认端口文件 `data/web/server.toml`（默认 `8765`）。
+  - 新增自定义 PEP 517 构建后端 `build_backend.py`，在隔离副本中自动打包前端静态资源、默认模板与第三方许可声明（新增 `WEBUI-LICENSES.md` 并更新 `NOTICE`）。
+
+### 变更与迁移
+
+- **CLI 启动语义变更**：
+  - `lunia`（及 `python -m lunia`）现默认启动本机 WebUI 管理服务（监听 `127.0.0.1:8765` 并自动打开浏览器），新增 `--home <路径>`、`--port <端口>`、`--no-browser` 参数与 `lunia reset-password` 子命令。
+  - 原 `v0.1.0` 不经过 WebUI 直接启动单角色命令行的行为迁移至 `lunia run`（同样支持 `--home`）。
+- **默认数据目录迁移（不自动发现当前工作目录）**：
+  - Lunia 不再隐式读取当前工作目录下的 `config.yaml`、`data/` 与 `logs/`，统一改为从 `Lunia Home` 读取。
+  - 从 `v0.1.0` 升级时，可将原有的 `config.yaml` 与 `data/actors/` 迁入 `~/.lunia/`，或在启动时通过 `--home <原目录>` / `LUNIA_HOME` 继续沿用原路径；详细步骤见 [安装、配置与运维指南](docs/configuration.md#从-v010-升级至-v020)。
+
+### 修复与可靠性改进
+
+- **Windows 停机与生命周期可靠性**：
+  - 管理服务停机设置 5 秒优雅收尾上限（规避 Windows Proactor 连接重置后 `wait_closed()` 阻塞），并在 Uvicorn 二次中断跳过 ASGI lifespan 时兜底回收角色子进程；捕获 Uvicorn 正常停机后重发的 `KeyboardInterrupt` 避免终端打印无意义堆栈。
+  - 修复 `<perceive>` 提前关闭模型流时 `RequestLog` 将正常结束的 `GeneratorExit` 同时写入 `error` 导致轮次检查误报异常的问题。
+- **WebUI 编辑、断线恢复与缓存恢复稳定性**：
+  - 模型路由表改用编辑期内稳定的行标识并补充中文 IME 组合输入保护，修复修改模型别名时逐字失焦以及空值/重名删行错位的问题。
+  - 完善管理面板断网自动恢复与有限指数退避逻辑，清晰区分管理服务不可达、角色停止、平台断连与 401 会话失效，避免断线期丢失未保存配置与提示词草稿。
+  - 补齐浏览器 BFCache 前进/后退恢复（`pageshow`）时的会话重验、单实例轮询与日志流重建，并隔离旧连接延迟关闭回调。
+
+### 当前版本边界说明
+
+- 面向单角色、单 NapCat **正向 WebSocket** 连接运行；`private_allowlist` 与 `group_trigger` 仅控制角色是否回复，群聊唤醒词不等同于群消息接收隔离。
+- WebUI 内置的 Studio 节点编辑器、Lab、Benchmark、插件管理与动态注入可视化编辑暂未在正式模式开放；长期记忆、独立情感/决策系统与全双工打断仍属后续方向。
+- 语音、视频、JSON 卡片及未识别消息段仍以占位形式呈现；底层已具备 Native Tool Calling 基础，但角色主对话默认未授权业务工具。
+
 ## [0.1.0] - 2026-12-20
 
 首个公开预览版本（**v0.1.0 Preview**），提供不依赖第三方机器人框架的独立命令行虚拟角色运行时，面向单角色、单 NapCat（QQ）连接与本地数据持久化。

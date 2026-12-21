@@ -1,8 +1,8 @@
 # 事件系统说明
 
-本文档说明 Lunia `v0.1.0 Preview` 的内部事件模型、事件信封、QQ 消息段解析、事件总线投递轨迹，以及共享感知补全与纯字符串呈现约定。
+本文档说明 Lunia `v0.2.0` 的内部事件模型、事件信封、QQ 消息段解析、事件总线投递轨迹，以及共享感知补全与纯字符串呈现约定。
 
-相关文档：[架构说明](architecture.md) · [感知、资源与 XMLite 协议](perception-and-xmlite.md) · [安装、配置与调试日志](configuration.md) · [开发指南](development.md)
+相关文档：[架构说明](architecture.md) · [感知、资源与 XMLite 协议](perception-and-xmlite.md) · [安装、配置与运维指南](configuration.md) · [开发指南](development.md)
 
 内部事件与信封定义在 [`core/events/models.py`](../src/lunia/core/events/models.py)，编解码在 [`core/events/codec.py`](../src/lunia/core/events/codec.py)，QQ 上报解析在 [`adapters/napcat/parser.py`](../src/lunia/adapters/napcat/parser.py)。事件、载荷、消息段与信封均使用 `@dataclass(frozen=True, slots=True)` 保持不可变。
 
