@@ -49,6 +49,7 @@ def test_log_outputs(
     monkeypatch.delenv("LUNIA_LLM_OUTPUT", raising=False)
     monkeypatch.delenv("LUNIA_LLM_PROMPT_CONTEXT", raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNIA_HOME", str(tmp_path))
     for key, value in (
         ("LUNIA_FILE_LOG", file_setting),
         ("LUNIA_DEBUG", debug_setting),
@@ -160,6 +161,7 @@ def test_stream_redacts_across_deltas(monkeypatch, caplog):
 
 def test_slow_handler_does_not_block_stream(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNIA_HOME", str(tmp_path))
     monkeypatch.setenv("LUNIA_LLM_RAW", "1")
     monkeypatch.setenv("LUNIA_FILE_LOG", "0")
     parent = logging.getLogger("lunia")
@@ -197,6 +199,7 @@ def test_slow_handler_does_not_block_stream(monkeypatch, tmp_path):
 @pytest.mark.parametrize("formatted", [False, True])
 def test_detail_routes(monkeypatch, tmp_path, capsys, raw, formatted):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNIA_HOME", str(tmp_path))
     for key, value in {
         "LUNIA_LLM_RAW": str(int(raw)),
         "LUNIA_LLM_FORMATTED": str(int(formatted)),

@@ -12,6 +12,11 @@ logger = get_logger(__name__)
 type RawEventHandler = Callable[[dict[str, Any]], bool | None]
 
 
+class DirectConnection(websockets.connect):
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
 class NapCatClient:
     """维护 NapCat 连接，向同步回调交付原始事件上报"""
 
@@ -31,7 +36,7 @@ class NapCatClient:
 
     async def connect(self):
         """建立与 NapCat 的 ws 连接."""
-        self.ws = await websockets.connect(
+        self.ws = await DirectConnection(
             self.url,
             additional_headers={"Authorization": f"Bearer {self.token}"},
         )

@@ -157,6 +157,10 @@ class NapCatAdapter:
         # 信封标识待核对的自身消息。即使拒收，也必须让 Actor 等待入库确认。
         return envelope
 
+    @property
+    def connected(self) -> bool:
+        return self._client.ws is not None
+
     async def start(self) -> None:
         if self._task is not None:
             raise RuntimeError("NapCatAdapter 已启动")

@@ -58,6 +58,7 @@ def media_ids(event: MessageEvent) -> list[str]:
 @pytest.fixture
 def runtime_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RuntimeConfig:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNIA_HOME", str(tmp_path))
     return RuntimeConfig(
         napcat=NapCatConfig("offline-napcat", "ws://primary.invalid", "test-token"),
         providers={

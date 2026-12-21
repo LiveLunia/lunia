@@ -1,0 +1,42 @@
+napcat:
+  adapter_id: main
+  url: ws://127.0.0.1:13799
+llm:
+  providers:
+    deepseek:
+      base_url: https://api.deepseek.com
+  models:
+    chat:
+      provider: deepseek
+      model_id: deepseek-flash
+      generation:
+        temperature: null
+        max_tokens: null
+        reasoning_effort: null
+harness:
+  max_turns: 20
+actor:
+  id: columbula
+  name: 小鸽子
+  injections: []
+  chat_model: chat
+  forwards:
+    max_depth: 3
+    max_nodes: 50
+    max_chars: 6000
+  quotes:
+    max_depth: 3
+    max_chars_per_level: 200
+    max_total_chars: 600
+    max_dereferences: 3
+  pacing:
+    enabled: true
+    first_delay: 0.0
+    base_delay: 0.5
+    chars_per_minute: 900
+    jitter: 0.2
+    min_delay: 0.0
+    max_delay: 0.0
+  response:
+    private_allowlist: []
+    group_trigger: lunia

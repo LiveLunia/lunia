@@ -1,0 +1,347 @@
+"""只允许编辑显式投影，环境变量引用始终由磁盘配置决定。"""
+
+import io
+import json
+import os
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from threading import RLock
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+from lunia.config import ConfigError, _url, parse_config
+from lunia.local import (
+    PROMPTS,
+    atomic,
+    entries,
+    key_for,
+    local_secret,
+    prompt,
+    revision,
+    vault,
+)
+from lunia.paths import TEMPLATES, Home
+
+from .auth import AuthError
+
+
+class Fields(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class Provider(Fields):
+    base_url: str
+    enabled: bool = True
+
+
+class Generation(Fields):
+    temperature: float | None = None
+    max_tokens: int | None = None
+    reasoning_effort: str | None = None
+
+
+class Model(Fields):
+    provider: str
+    model_id: str
+    generation: Generation | None = None
+
+
+class LLM(Fields):
+    providers: dict[str, Provider]
+    models: dict[str, Model]
+
+
+class NapCat(Fields):
+    adapter_id: str
+    url: str
+
+
+class ResponsePolicy(Fields):
+    private_allowlist: list[str]
+    group_trigger: str
+
+
+class Actor(Fields):
+    id: str
+    name: str
+    chat_model: str
+    response: ResponsePolicy
+
+
+class Harness(Fields):
+    max_turns: int
+
+
+class Editable(Fields):
+    napcat: NapCat
+    llm: LLM
+    actor: Actor
+    harness: Harness
+
+
+class Revision(Fields):
+    revision: str
+
+
+class Update(Revision):
+    config: Editable
+
+
+class SecretChange(Revision):
+    provider: str | None
+    value: SecretStr | None
+
+
+class Probe(Revision):
+    provider: str
+
+
+class SecretState(BaseModel):
+    configured: bool
+    source: Literal["local", "environment", "none"]
+    preview: str | None
+
+
+class Snapshot(Update):
+    secrets: dict[str, SecretState]
+    restart_required: bool
+
+
+class PromptChange(Revision):
+    name: Literal["system", "personality", "perception", "xmlite"]
+    content: str
+
+
+class Prompt(BaseModel):
+    content: str
+    source: Literal["inline", "file", "inactive"]
+
+
+class Prompts(Revision):
+    prompts: dict[str, Prompt]
+    restart_required: bool
+
+
+def select(model: type[Fields], data: dict) -> dict:
+    return {k: data[k] for k in model.model_fields if k in data}
+
+
+def project(doc: dict) -> Editable:
+    llm = doc["llm"]
+    actor = select(Actor, doc["actor"])
+    actor["response"] = select(ResponsePolicy, actor["response"])
+    models = {}
+    for name, item in llm["models"].items():
+        entry = select(Model, item)
+        if "generation" in entry:
+            entry["generation"] = select(Generation, entry["generation"])
+        models[name] = entry
+    return Editable.model_validate(
+        dict(
+            napcat=select(NapCat, doc["napcat"]),
+            actor=actor,
+            harness=select(Harness, doc["harness"]),
+            llm=dict(
+                providers={k: select(Provider, v) for k, v in llm["providers"].items()},
+                models=models,
+            ),
+        )
+    )
+
+
+def merge(data: dict, changes: dict) -> None:
+    for k, v in changes.items():
+        if isinstance(v, dict):
+            if k not in data:
+                data[k] = {}
+            merge(data[k], v)
+        elif data.get(k) != v:
+            if v is None:
+                data.pop(k, None)
+            elif k != "enabled" or v is False or k in data:
+                data[k] = v
+
+
+def binding(doc: dict, provider: str | None) -> tuple[str, str | None]:
+    if provider is None:
+        item = doc["napcat"]
+        return item["adapter_id"] + "@" + _url(
+            item["url"], "napcat.url", ("ws", "wss")
+        ), item.get("token_env")
+    item = doc["llm"]["providers"][provider]
+    return _url(item["base_url"], "base_url", ("http", "https")), item.get(
+        "api_key_env"
+    )
+
+
+def resolve(
+    root: Path, doc: dict, provider: str | None
+) -> tuple[str | None, SecretState]:
+    target, env = binding(doc, provider)
+    local = local_secret(root, provider, target)
+    value = local or (os.getenv(env) if env else None)
+    preview = value[:3] + "…" + value[-4:] if value and len(value) >= 16 else None
+    return value, SecretState(
+        configured=bool(value),
+        source="local" if local else "environment" if env else "none",
+        preview=preview,
+    )
+
+
+_lock = RLock()
+
+
+@contextmanager
+def editing():
+    with _lock:
+        try:
+            yield
+        except (
+            ConfigError,
+            ValidationError,
+            KeyError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            YAMLError,
+            yaml.YAMLError,
+        ) as exc:
+            message = "请检查 YAML、模型引用和提示词"
+            if isinstance(exc, ConfigError):
+                message = str(exc).split(" ")[0] + " 配置无效"
+            raise AuthError(422, "invalid_config", message) from None
+        except OSError, subprocess.SubprocessError:
+            raise AuthError(500, "storage_error", "本地文件读写失败") from None
+
+
+class Settings:
+    def __init__(self, root: Path):
+        self.root = root
+        self.path = Home(root).config
+
+    def revision(self) -> str:
+        return revision(self.root)
+
+    def check(self, revision: str) -> None:
+        if self.revision() != revision:
+            raise AuthError(409, "revision_conflict", "文件已变更，请重新读取")
+
+    def load(self) -> dict:
+        source = self.path if self.path.exists() else TEMPLATES / "default.yaml"
+        text = source.read_text(encoding="utf-8-sig")
+        if any(
+            isinstance(t, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken))
+            for t in yaml.scan(text)
+        ):
+            raise AuthError(422, "yaml_alias", "含锚点的配置请在本机编辑")
+        reader = YAML()
+        reader.preserve_quotes = True
+        doc = reader.load(text)
+        if doc != yaml.safe_load(text):
+            raise ValueError
+        return doc
+
+    def snapshot(self, running: bool) -> Snapshot:
+        rev = self.revision()
+        doc = self.load()
+        config = project(doc)
+        secrets = {
+            key_for(k): resolve(self.root, doc, k)[1]
+            for k in [None, *config.llm.providers]
+        }
+        self.check(rev)
+        return Snapshot(
+            revision=rev, config=config, secrets=secrets, restart_required=running
+        )
+
+    def save(self, revision: str, doc: dict, validate: bool = False) -> None:
+        stream = io.StringIO()
+        writer = YAML()
+        writer.indent(mapping=4, sequence=4, offset=2)
+        writer.dump(doc, stream)
+        text = stream.getvalue()
+        raw = yaml.safe_load(text)
+        if raw != doc:
+            raise ValueError
+        parse_config(raw, self.root, validate_only=True)
+        self.check(revision)
+        if not validate:
+            atomic(self.path, text)
+
+    def update(self, body: Update, validate: bool = False) -> None:
+        self.check(body.revision)
+        doc = self.load()
+        changes = body.config.model_dump()
+        if select(NapCat, doc["napcat"]) != changes["napcat"]:
+            doc["napcat"].pop("token_env", None)
+        for group in ("providers", "models"):
+            old = doc["llm"][group]
+            new = changes["llm"][group]
+            for name in list(old):
+                if name not in new:
+                    del old[name]
+                elif (
+                    group == "providers"
+                    and old[name]["base_url"] != new[name]["base_url"]
+                ):
+                    old[name].pop("api_key_env", None)
+        merge(doc, changes)
+        self.save(body.revision, doc, validate)
+
+    def secret(self, body: SecretChange) -> None:
+        self.check(body.revision)
+        target, _ = binding(self.load(), body.provider)
+        values = entries(self.root)
+        key = key_for(body.provider)
+        if body.value is None:
+            values.pop(key, None)
+        else:
+            value = body.value.get_secret_value()
+            if (
+                not value
+                or len(value) > 8192
+                or any(not 33 <= ord(c) <= 126 for c in value)
+            ):
+                raise ValueError
+            values[key] = {"target": target, "value": value}
+        self.check(body.revision)
+        atomic(vault(self.root), json.dumps(values), private=True)
+
+    def prompts(self, running: bool) -> Prompts:
+        revision = self.revision()
+        actor = self.load()["actor"]
+        items = {}
+        for name in PROMPTS:
+            source = (
+                "inline"
+                if name + "_prompt" in actor
+                else "inactive"
+                if name in ("personality", "perception") and "system_prompt" in actor
+                else "file"
+            )
+            items[name] = Prompt(source=source, content=prompt(self.root, actor, name))
+        self.check(revision)
+        return Prompts(revision=revision, prompts=items, restart_required=running)
+
+    def write_prompt(self, body: PromptChange) -> None:
+        self.check(body.revision)
+        doc = self.load()
+        actor = doc["actor"]
+        key = body.name + "_prompt"
+        if (
+            body.name in ("system", "xmlite") or body.content
+        ) and not body.content.strip():
+            raise ValueError
+        if key in actor or (body.name == "perception" and "system_prompt" in actor):
+            actor[key] = body.content
+            self.save(body.revision, doc)
+        else:
+            if body.name in ("personality", "perception") and "system_prompt" in actor:
+                raise AuthError(409, "inline_system", "请先迁移内联系统提示词")
+            self.check(body.revision)
+            atomic(Home(self.root).prompts / (body.name + ".md"), body.content)

@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from time import perf_counter
 from types import TracebackType
 from uuid import uuid4
@@ -12,7 +13,14 @@ from openai.types.chat import (
 )
 
 from lunia.llm.models import ImagePart, Message, Usage
-from lunia.logging import output_enabled, prompt_enabled, redact, request_scope, turn
+from lunia.logging import (
+    conversation,
+    output_enabled,
+    prompt_enabled,
+    redact,
+    request_scope,
+    turn,
+)
 
 logger = logging.getLogger("lunia.llm.protocols.openai")
 
@@ -110,6 +118,9 @@ class RequestLog:
     def __init__(self, model: str, provider: str, secret: str, stream: bool) -> None:
         self.output = output_enabled()
         self.context = prompt_enabled()
+        self.started_at = datetime.now(UTC)
+        self.request_context = None
+        self.provider = provider
         self.secret = secret
         self.model = model
         self.size: InputSize | None = None
@@ -120,6 +131,7 @@ class RequestLog:
         turn_label = (
             turn.get() or f"turn_id={self.request_id} step=0 continuation=False"
         )
+        self.turn_id = turn_label.partition(" ")[0].removeprefix("turn_id=")
         self.label = redact(
             f"request_id={self.request_id} {turn_label} provider={provider} model={model} stream={stream}",
             secret,
@@ -143,7 +155,10 @@ class RequestLog:
         self.size = measure_input(payload)
         if self.context:
             options = f"messages={len(payload)} max_tokens={max_tokens} temperature={temperature} reasoning_effort={reasoning_effort}"
-            self._raw("REQUEST", options, _context(payload, messages, tools))
+            self.request_context = redact(
+                _context(payload, messages, tools), self.secret
+            )
+            self._raw("REQUEST", options, self.request_context)
         self.started = perf_counter()
 
     def _raw(self, kind: str, options: str, body: str) -> None:
@@ -193,8 +208,13 @@ class RequestLog:
         else:
             status = "complete"
         result = f"status={status} finish_reason={self.reason or 'unknown'}"
-        if kind is not None:
-            result += f" error_type={kind.__name__}"
+        # Perceive 等消费者提前关闭流时，GeneratorExit 只是迭代结束信号。
+        error_type = (
+            kind.__name__ if kind is not None and status != "interrupted" else None
+        )
+        if error_type:
+            result += f" error_type={error_type}"
+        body = None
         if self.output:
             body = "".join(self.chunks)
             body += "".join(
@@ -213,4 +233,21 @@ class RequestLog:
             usage.total_tokens if usage else "-",
             elapsed,
             self.size,
+            extra={
+                "request_detail": dict(
+                    turn_id=self.turn_id,
+                    request_id=self.request_id,
+                    conversation=conversation.get(),
+                    started_at=self.started_at.isoformat(),
+                    model=self.model,
+                    provider=self.provider,
+                    status=status,
+                    duration_ms=round(elapsed * 1000),
+                    usage=asdict(usage) if usage else None,
+                    finish_reason=self.reason,
+                    error=error_type,
+                    context=self.request_context,
+                    output=redact(body, self.secret) if body is not None else None,
+                )
+            },
         )

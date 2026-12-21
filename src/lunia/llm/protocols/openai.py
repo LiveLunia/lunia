@@ -4,7 +4,13 @@ from collections.abc import AsyncGenerator
 from typing import cast
 
 import httpx
-from openai import AsyncOpenAI, BadRequestError, UnprocessableEntityError, omit
+from openai import (
+    AsyncOpenAI,
+    BadRequestError,
+    DefaultAsyncHttpxClient,
+    UnprocessableEntityError,
+    omit,
+)
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionContentPartImageParam,
@@ -288,6 +294,9 @@ class OpenAICompatibleClient:
         self._secret = api_key
         self._client = AsyncOpenAI(
             base_url=base_url,
+            http_client=DefaultAsyncHttpxClient(
+                follow_redirects=False, trust_env=False
+            ),
             api_key=api_key,
             timeout=30.0,
             max_retries=1,

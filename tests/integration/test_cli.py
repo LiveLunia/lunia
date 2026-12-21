@@ -16,7 +16,8 @@ from websockets.asyncio.server import serve
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "127.0.0.1"
 WINDOWS_DRIVER = """
-import _thread, os, runpy, threading
+import _thread, os, runpy, threading, sys
+sys.argv=["lunia","run"]
 def interrupts():
     while os.read(0, 1):
         _thread.interrupt_main()
@@ -140,7 +141,9 @@ def test_cli_interrupts(tmp_path, phase):
                 yaml.safe_dump(config), encoding="utf8"
             )
             args = (
-                ["-c", WINDOWS_DRIVER] if sys.platform == "win32" else ["-m", "lunia"]
+                ["-c", WINDOWS_DRIVER]
+                if sys.platform == "win32"
+                else ["-m", "lunia", "run"]
             )
             proc = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -152,6 +155,7 @@ def test_cli_interrupts(tmp_path, phase):
                     os.environ,
                     OFFLINE_TOKEN="offline",
                     OFFLINE_KEY="offline",
+                    LUNIA_HOME=str(tmp_path),
                     PYTHONPATH=str(ROOT / "src"),
                     NO_PROXY=HOST,
                     no_proxy=HOST,

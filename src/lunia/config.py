@@ -15,6 +15,8 @@ from lunia.actor.quotes import DEFAULT_QUOTES, QuoteConfig
 from lunia.harness.injection import resolve_injections
 from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
+from lunia.local import local_secret, prompt
+from lunia.paths import Home
 
 
 class ConfigError(ValueError):
@@ -153,6 +155,10 @@ def _url(value: object, path: str, schemes: tuple[str, ...]) -> str:
         or not parsed.hostname
         or parsed.username is not None
         or port == 0
+        or parsed.query
+        or parsed.fragment
+        or "\\" in url
+        or any(ord(c) < 32 for c in url)
         or any(char.isspace() for char in url)
     ):
         raise ConfigError(f"{path} 必须是有效的 {'/'.join(schemes)} 地址")
@@ -172,17 +178,26 @@ def _secret(value: object, path: str) -> str:
     return secret
 
 
-def _load_providers(value: object) -> dict[str, ProviderConfig]:
+def _load_providers(
+    value: object, root: Path, validate_only: bool
+) -> dict[str, ProviderConfig]:
     providers: dict[str, ProviderConfig] = {}
     for key, raw in _mapping(value, "llm.providers").items():
         name = _text(key, "llm.providers 的别名")
         path = f"llm.providers.{name}"
         provider = _mapping(raw, path)
+        enabled = provider.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{path}.enabled 必须是布尔值")
+        target = _url(provider.get("base_url"), f"{path}.base_url", ("http", "https"))
+        if not enabled:
+            continue
         providers[name] = ProviderConfig(
-            base_url=_url(
-                provider.get("base_url"), f"{path}.base_url", ("http", "https")
-            ),
-            api_key=_secret(provider.get("api_key_env"), f"{path}.api_key_env"),
+            base_url=target,
+            api_key="validation"
+            if validate_only
+            else local_secret(root, name, target)
+            or _secret(provider.get("api_key_env"), f"{path}.api_key_env"),
         )
     return providers
 
@@ -235,7 +250,10 @@ def _load_injections(value: object) -> tuple[PromptInjection, ...]:
     injections = []
     for index, raw in enumerate(value):
         path = f"actor.injections[{index}]"
-        item = _mapping(raw, path)
+        item = dict(_mapping(raw, path))
+        enabled = item.pop("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{path}.enabled 必须是布尔值")
         if item.keys() - {"content", "key", "role", "position", "mode"}:
             raise ConfigError(f"{path} 包含未知的注入参数")
         _text(item.get("content"), f"{path}.content")
@@ -245,15 +263,18 @@ def _load_injections(value: object) -> tuple[PromptInjection, ...]:
             resolve_injections((injection,))
         except ValueError as exc:
             raise ConfigError(f"{path}: {exc}") from None
-        injections.append(injection)
+        if enabled:
+            injections.append(injection)
     return tuple(injections)
 
 
-def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
+def load_config(path: Path | None = None) -> RuntimeConfig:
     """读取并校验 YAML 配置文件，返回只读的 RuntimeConfig。
 
     按 utf-8-sig 读取，不自动加载 .env；校验跨节引用完整性，且错误不回显密钥值。
     """
+    if path is None:
+        path = Home.resolve().config
     try:
         raw: object = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -269,6 +290,12 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
     except yaml.YAMLError:
         raise ConfigError(f"配置文件 {path} 的 YAML 格式错误") from None
 
+    return parse_config(raw, path.parent)
+
+
+def parse_config(
+    raw: object, directory: Path, *, validate_only: bool = False
+) -> RuntimeConfig:
     root = _mapping(raw, "配置根节点")
     napcat = _mapping(root.get("napcat"), "napcat")
     llm = _mapping(root.get("llm"), "llm")
@@ -276,7 +303,24 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
     actor = _mapping(root.get("actor"), "actor")
     response = _mapping(actor.get("response"), "actor.response")
 
-    providers = _load_providers(llm.get("providers"))
+    providers = _load_providers(llm.get("providers"), directory, validate_only)
+    target = _url(napcat.get("url"), "napcat.url", ("ws", "wss"))
+    adapter_id = _text(napcat.get("adapter_id"), "napcat.adapter_id")
+
+    def read(name: str) -> str:
+        value = prompt(directory, dict(actor), name)
+        if (
+            name in ("perception", "personality")
+            and not value
+            and name + "_prompt" not in actor
+        ):
+            return ""
+        return _text(value, "actor." + name + "_prompt")
+
+    system = read("system")
+    personality = read("personality")
+    if personality:
+        system += "\n\n" + personality
     models = _load_models(llm.get("models"), providers)
     chat_model = _text(actor.get("chat_model"), "actor.chat_model")
     if chat_model not in models:
@@ -292,9 +336,12 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
 
     return RuntimeConfig(
         napcat=NapCatConfig(
-            adapter_id=_text(napcat.get("adapter_id"), "napcat.adapter_id"),
-            url=_url(napcat.get("url"), "napcat.url", ("ws", "wss")),
-            token=_secret(napcat.get("token_env"), "napcat.token_env"),
+            adapter_id=adapter_id,
+            url=target,
+            token="validation"
+            if validate_only
+            else local_secret(directory, None, adapter_id + "@" + target)
+            or _secret(napcat.get("token_env"), "napcat.token_env"),
         ),
         providers=providers,
         models=models,
@@ -302,19 +349,15 @@ def load_config(path: Path = Path("config.yaml")) -> RuntimeConfig:
         actor=ActorConfig(
             id=_text(actor.get("id"), "actor.id"),
             name=_text(actor.get("name"), "actor.name"),
-            system_prompt=_text(actor.get("system_prompt"), "actor.system_prompt"),
-            xmlite_prompt=_text(actor.get("xmlite_prompt"), "actor.xmlite_prompt"),
+            system_prompt=system,
+            xmlite_prompt=read("xmlite"),
             injections=_load_injections(actor.get("injections", [])),
             quotes=_load_quotes(actor.get("quotes", {})),
             forwards=_load_forwards(actor.get("forwards", {})),
             pacing=_load_pacing(actor.get("pacing", {})),
             chat_model=chat_model,
             private_allowlist=qq_ids,
-            perception_prompt=_text(
-                actor["perception_prompt"], "actor.perception_prompt"
-            )
-            if "perception_prompt" in actor
-            else "",
+            perception_prompt=read("perception"),
             group_trigger=_text(
                 response.get("group_trigger"), "actor.response.group_trigger"
             ),

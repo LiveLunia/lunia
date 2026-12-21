@@ -1,17 +1,21 @@
 [project]
 name = "lunia"
-version = "0.1.0"
+version = "0.2.0"
 description = "A runtime framework for virtual characters with continuous perception, real-time interaction, and autonomous behavior."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "licenses/*.txt"]
+license-files = ["LICENSE", "NOTICE", "WEBUI-LICENSES.md"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "aiosqlite>=0.22.1",
+    "argon2-cffi>=25.1.0",
+    "fastapi>=0.168.3",
     "httpx>=0.29.0",
     "jsonschema>=4.26.0",
     "openai>=3.55.1",
     "pyyaml>=6.0.4",
+    "ruamel-yaml>=0.18,<0.20",
+    "uvicorn>=0.58.0",
     "websockets>=17.4",
 ]
 
@@ -19,7 +23,7 @@ dependencies = [
 Homepage = "https://github.com/LiveLunia/lunia"
 Repository = "https://github.com/LiveLunia/lunia"
 Issues = "https://github.com/LiveLunia/lunia/issues"
-Changelog = "https://github.com/LiveLunia/lunia/blob/v0.1.0/CHANGELOG.md"
+Changelog = "https://github.com/LiveLunia/lunia/blob/v0.2.0/CHANGELOG.md"
 
 [project.scripts]
 lunia = "lunia.cli:main"
@@ -44,14 +48,16 @@ norecursedirs = [".*", "build", "dist", "docs", "manual", "ref"]
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+build-backend = "build_backend"
+backend-path = ["."]
+
+[tool.uv.build-backend]
+source-include = ["build_backend.py"]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.3",
     "types-pyyaml>=6.0.12.20261122",
+    "uv_build>=0.13.6,<0.14.0",
 ]
-
-[tool.uv.build-backend]
-source-include = ["config.example.yaml"]

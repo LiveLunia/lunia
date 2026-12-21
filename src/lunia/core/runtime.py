@@ -16,7 +16,8 @@ from lunia.core.history.store import HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.harness import ConvService, HarnessEngine, SessionStore
 from lunia.llm.manager import LLMManager
-from lunia.logging import get_logger, setup_logging
+from lunia.logging import get_logger, protect_credentials, setup_logging
+from lunia.paths import Home
 from lunia.resolvers.conversation import ConversationResolver
 from lunia.resolvers.username import UserNameResolver
 from lunia.resources.repository import ResourceRepository
@@ -29,7 +30,7 @@ logger = get_logger(__name__)
 DRAIN_TIMEOUT = 60.0
 
 
-def _history_path(actor_id: str) -> Path:
+def _history_path(actor_id: str, home: Home) -> Path:
     if (
         not isinstance(actor_id, str)
         or not actor_id.strip()
@@ -42,7 +43,7 @@ def _history_path(actor_id: str) -> Path:
     ):
         raise ConfigError("actor.id 必须是合法的单级目录名")
 
-    root = Path("data/actors").resolve()
+    root = home.actors.resolve()
     path = root / actor_id / "history.db"
     if path.resolve() != path:
         raise ConfigError("actor.id 对应的历史路径不能重定向到其他位置")
@@ -52,8 +53,9 @@ def _history_path(actor_id: str) -> Path:
 class Runtime:
     """进程内核心模块装配与运行生命周期编排器。"""
 
-    def __init__(self, config: RuntimeConfig) -> None:
-        history_path = _history_path(config.actor.id)
+    def __init__(self, config: RuntimeConfig, *, home: Home | None = None) -> None:
+        history_path = _history_path(config.actor.id, home or Home.resolve())
+        self.started = asyncio.Event()
         self._forced = False
         self._draining: asyncio.Task[None] | None = None
 
@@ -172,6 +174,7 @@ class Runtime:
             response = self.actor.start()
 
             await self.adapter.start()
+            self.started.set()
             logger.info("Lunia 运行时已启动，正在连接平台。")
             connection = asyncio.create_task(self.adapter.run())
             try:
@@ -248,12 +251,16 @@ class Runtime:
             await self.actor_consumer.stop()
 
 
-def configured_runtime() -> Runtime:
+def configured_runtime(home: Home | None = None) -> Runtime:
     """按 CLI 默认配置构建单次运行的实例。"""
     try:
-        config = load_config()
-        setup_logging()
-        return Runtime(config)
+        home = home or Home.resolve()
+        config = load_config(home.config)
+        protect_credentials(
+            config.napcat.token, *(p.api_key for p in config.providers.values())
+        )
+        setup_logging(home)
+        return Runtime(config, home=home)
     except ConfigError as exc:
         raise SystemExit(f"启动配置错误：{exc}") from None
 

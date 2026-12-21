@@ -6,8 +6,9 @@ import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from logging.handlers import QueueHandler, QueueListener
-from pathlib import Path
 from queue import SimpleQueue
+
+from lunia.paths import Home
 
 
 def hex_to_ansi(hex_color: str) -> str:
@@ -82,6 +83,7 @@ class RequestScope:
 request_scope = ContextVar[RequestScope | None]("request_scope", default=None)
 
 
+conversation = ContextVar[str | None]("conversation", default=None)
 turn = ContextVar("llm_turn", default="")
 
 
@@ -99,9 +101,19 @@ _PRIVATE = re.compile(
 )
 
 
+_credentials: tuple[str, ...] = ()
+
+
+def protect_credentials(*values: str) -> None:
+    global _credentials
+    _credentials = tuple(sorted(set(filter(None, values)), key=len, reverse=True))
+
+
 def redact(text: str, secret: str = "") -> str:
     if secret:
         text = text.replace(secret, "[已隐藏]")
+    for value in _credentials:
+        text = text.replace(value, "[已隐藏]")
     return _PRIVATE.sub("[已隐藏]", text)
 
 
@@ -154,8 +166,9 @@ class LuniaFormatter(_SafeFormatter):
         return super().format(new_record)
 
 
-def setup_logging() -> None:
+def setup_logging(home: Home | None = None) -> None:
     """初始化 Lunia 日志系统."""
+    log_dir = (home or Home.resolve()).logs
     logger = logging.getLogger("lunia")
     logger.propagate = False
 
@@ -168,7 +181,6 @@ def setup_logging() -> None:
     perception_only = os.getenv("LUNIA_CONSOLE") == "perception" and file_enabled
     console_level = logging.DEBUG if debug else logging.INFO
     if file_enabled:
-        log_dir = Path("logs")
         log_dir.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(log_dir / "lunia.log", encoding="utf-8")
         file_handler.setLevel(logging.DEBUG)
@@ -213,7 +225,7 @@ def setup_logging() -> None:
         channels.append("formatted")
     for channel in channels:
         detail = (
-            logging.FileHandler(Path("logs") / f"llm-{channel}.log", encoding="utf-8")
+            logging.FileHandler(log_dir / f"llm-{channel}.log", encoding="utf-8")
             if file_enabled
             else logging.StreamHandler()
         )

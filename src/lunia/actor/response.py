@@ -7,7 +7,7 @@ from typing import Literal
 from lunia.core.events.models import EventEnvelope, MessageEvent, ObservationEvent
 from lunia.core.history.store import HISTORY_FAILURES, ConversationKey, HistoryStore
 from lunia.llm.models import Message, TextPart
-from lunia.logging import get_logger, trace, turn
+from lunia.logging import conversation, get_logger, trace, turn
 from lunia.xmlite import Perceive
 
 from .context import Context
@@ -278,7 +278,10 @@ class ResponseLoop:
     ) -> tuple[Perceive | None, bool]:
         feedback: Feedback = set()
         try:
-            with turn.set(label):
+            with (
+                turn.set(label),
+                conversation.set(f"{key.conversation_type}:{key.conversation_id}"),
+            ):
                 instruction = await self._run_turn(
                     envelope, messages, feedback, pacing, targets, can_perceive, source
                 )

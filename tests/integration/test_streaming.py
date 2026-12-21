@@ -505,6 +505,17 @@ def test_stream_cleanup_and_interrupted_turn(
         "callback": "interrupted",
     }.get(mode, "cancelled")
     assert f"status={status}" in response
+    (detail,) = [
+        record.__dict__["request_detail"]
+        for record in caplog.records
+        if "request_detail" in record.__dict__
+    ]
+    assert detail["status"] == status
+    assert detail["usage"] is None
+    if status == "interrupted":
+        assert detail["error"] is None
+    else:
+        assert detail["error"]
     assert response.endswith("\npartial")
 
 

@@ -180,7 +180,7 @@ def test_optional_injections(config_file: Path) -> None:
         "[bad]",
         "[{}]",
         "[{content: '  '}]",
-        "[{content: ok, enabled: true}]",
+        "[{content: ok, enabled: 1}]",
         "[{content: ok, role: tool}]",
         "[{content: ok, position: false}]",
         "[{content: ok, position: -1}]",
@@ -304,7 +304,10 @@ def test_main_reports_missing_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match=r"找不到 config\.yaml.*config\.example\.yaml"):
+    monkeypatch.setenv("LUNIA_HOME", str(tmp_path))
+    with pytest.raises(
+        SystemExit, match=r"找不到 .*config\.yaml.*config\.example\.yaml"
+    ):
         asyncio.run(main())
 
 
