@@ -1,0 +1,319 @@
+/* ============================================================================
+   Lunia Unified Default Theme Bridge for Lunia Studio (.studio-scope)
+   Binds Studio's chrome/surfaces/typography/radii/shadows/motion directly to
+   @lunia/theme semantic tokens as Studio's DEFAULT light theme while keeping
+   ALL 12 Studio node category hues, 19 wire/socket colors, execution states,
+   [data-theme='graphite'] dark-mode compatibility, and WebUI isolation intact.
+   ============================================================================ */
+
+:root:not([data-theme='graphite']) .studio-scope {
+  color-scheme: light;
+
+  /* Typography Stack from @lunia/theme */
+  --ui: var(--font-body);
+  font-family: var(--font-body);
+  font-weight: var(--font-weight-regular);
+  font-synthesis: none;
+
+  /* Shared Lavender-Alabaster Surfaces */
+  --canvas: var(--surface-app);
+  --grid-rgb: 114, 106, 152;
+  --bg: var(--surface-muted);
+  --mast: var(--surface-app);
+  --bar: var(--surface-panel);
+  --panel: var(--surface-panel);
+  --field: var(--surface-app);
+
+  /* Shared 1px Lavender Seams */
+  --line: var(--border-subtle);
+  --stroke: var(--border-default);
+  --node-border: #d8d4e6;
+
+  /* Shared Ink Hierarchy */
+  --ink: var(--text-primary);
+  --text: var(--text-secondary);
+  --muted: var(--text-muted);
+
+  /* Shared Soft Blue-Purple Brand Accent */
+  --hover: var(--surface-recess);
+  --accent: var(--accent-primary);
+  --active: var(--accent-wash);
+  --solid: var(--accent-primary);
+  --focus: var(--accent-soft);
+  --amber: var(--status-warning);
+  --bad: var(--status-danger);
+
+  /* Shared Elevation & Shadows */
+  --shadow: var(--shadow-card);
+  --float: var(--shadow-float);
+  --veil: var(--scrim);
+  --node-shadow: var(--shadow-toolbar);
+  --lift: 0 4px 14px rgba(24, 22, 34, 0.07), 0 16px 32px -12px rgba(98, 77, 192, 0.2);
+
+  color: var(--ink);
+  accent-color: var(--solid);
+}
+
+/* Keep shared typography stack active in graphite dark mode as well */
+:root[data-theme='graphite'] .studio-scope {
+  --ui: var(--font-body);
+  font-family: var(--font-body);
+  font-synthesis: none;
+}
+
+/* Shared Typography Hierarchy (Applies in both default light and graphite dark themes) */
+.studio-scope .brand {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-medium);
+}
+
+.studio-scope .brand b,
+.studio-scope h1,
+.studio-scope h2 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-bold);
+}
+
+.studio-scope .mast nav button {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-medium);
+}
+
+.studio-scope .mast nav button.current,
+.studio-scope .node > header strong,
+.studio-scope .family strong,
+.studio-scope .explain > .row strong,
+.studio-scope .file strong {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  -webkit-text-stroke: 0;
+}
+
+.studio-scope button {
+  font-family: var(--font-body);
+  font-weight: var(--font-weight-medium);
+}
+
+.studio-scope input,
+.studio-scope select,
+.studio-scope textarea {
+  font-family: var(--font-body);
+  font-weight: var(--font-weight-regular);
+}
+
+.studio-scope .fields label > span,
+.studio-scope .fields input:not([type='checkbox'], [type='range']),
+.studio-scope .fields select,
+.studio-scope .jack span,
+.studio-scope .node-preview p {
+  font-family: var(--font-body);
+  font-weight: var(--font-weight-regular);
+}
+
+.studio-scope code,
+.studio-scope pre,
+.studio-scope kbd,
+.studio-scope .key,
+.studio-scope output,
+.studio-scope .explain > .row small {
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-regular);
+}
+
+/* Unified Layered Rounded-Rectangle Radii & Tactile Controls */
+.studio-scope button {
+  border-radius: var(--radius-ctrl);
+  transition:
+    transform var(--dur-release) var(--ease-release),
+    background-color var(--dur-hover) ease,
+    border-color var(--dur-hover) ease,
+    color var(--dur-hover) ease,
+    box-shadow var(--dur-hover) ease;
+}
+
+.studio-scope button:active:enabled:not(.mast nav button) {
+  box-shadow: none;
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-out);
+}
+
+:root:not([data-theme='graphite']) .studio-scope button.primary {
+  background: var(--solid);
+  color: var(--text-inverse);
+  font-weight: var(--font-weight-medium);
+  box-shadow: var(--shadow-xs);
+}
+
+:root:not([data-theme='graphite']) .studio-scope button.primary:hover:enabled {
+  background: var(--accent-hover);
+  color: var(--text-inverse);
+}
+
+:root:not([data-theme='graphite']) .studio-scope button.outline {
+  border-color: var(--stroke);
+  background: var(--panel);
+}
+
+:root:not([data-theme='graphite']) .studio-scope button.outline:hover:enabled {
+  border-color: var(--border-strong);
+  background: var(--canvas);
+}
+
+.studio-scope input:not([type='checkbox'], [type='range']),
+.studio-scope select,
+.studio-scope textarea {
+  border-radius: var(--radius-sm);
+}
+
+:root:not([data-theme='graphite']) .studio-scope input:not([type='checkbox'], [type='range']),
+:root:not([data-theme='graphite']) .studio-scope select,
+:root:not([data-theme='graphite']) .studio-scope textarea {
+  border-color: var(--stroke);
+  background-color: var(--panel);
+}
+
+.studio-scope .fields input:not([type='checkbox'], [type='range']),
+.studio-scope .fields select {
+  background-color: var(--field);
+  border-radius: 7px;
+}
+
+.studio-scope input:not([type='checkbox'], [type='range']):focus,
+.studio-scope select:focus,
+.studio-scope textarea:focus {
+  border-color: var(--focus);
+  background-color: var(--panel);
+}
+
+:root:not([data-theme='graphite']) .studio-scope input[type='checkbox'] {
+  border-radius: var(--radius-xs);
+  border-color: var(--border-strong);
+}
+
+:root:not([data-theme='graphite']) .studio-scope kbd {
+  border-radius: var(--radius-xs);
+  border-color: var(--stroke);
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+/* Unified Floating Masthead, Toolbar & Canvas Docks */
+.studio-scope .brand-group {
+  gap: 8px;
+}
+
+.studio-scope .back-webui {
+  height: 30px;
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: var(--radius-ctrl);
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  transition:
+    transform var(--dur-release) var(--ease-release),
+    background-color var(--dur-hover) ease,
+    border-color var(--dur-hover) ease,
+    color var(--dur-hover) ease;
+}
+
+.studio-scope .back-webui:hover {
+  background: var(--bar);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.studio-scope .back-webui:active {
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .mast {
+  border-bottom: 1px solid var(--line);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .tools {
+  border-bottom-color: var(--stroke);
+  box-shadow: 0 1px 2px rgba(24, 22, 34, 0.03);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .dock,
+:root:not([data-theme='graphite']) .studio-scope .minimap {
+  border-radius: var(--radius-toolbar);
+  border-color: var(--border-float);
+  box-shadow: var(--shadow-toolbar);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .toolbox button.add {
+  border-radius: var(--radius-ctrl);
+  background: var(--solid);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .toolbox button.add:hover:enabled {
+  background: var(--accent-hover);
+  color: var(--text-inverse);
+}
+
+/* Unified Node Card Geometry (Preserving 100% of 12 Category Hues & 19 Wire Hues) */
+.studio-scope .node {
+  border-radius: var(--radius-md);
+}
+
+.studio-scope .node > header {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.studio-scope .node.folded header {
+  border-radius: var(--radius-md);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .node-preview {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--surface-code);
+}
+
+.studio-scope .dialog {
+  border-radius: var(--radius-lg);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .dialog {
+  border-color: var(--stroke);
+  box-shadow: var(--shadow-modal);
+}
+
+.studio-scope .popup,
+.studio-scope .family,
+.studio-scope .explain {
+  border-radius: var(--radius-md);
+}
+
+:root:not([data-theme='graphite']) .studio-scope .popup,
+:root:not([data-theme='graphite']) .studio-scope .family,
+:root:not([data-theme='graphite']) .studio-scope .explain {
+  border-color: var(--stroke);
+}
+
+.studio-scope .family strong {
+  border-radius: var(--radius-tag);
+}
+
+.studio-scope .explain > .row {
+  border-radius: 11px 11px 0 0;
+}
+
+:root:not([data-theme='graphite']) .studio-scope .toast {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--tooltip-border);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-scope button:active:enabled:not(.mast nav button) {
+    transform: none;
+  }
+}

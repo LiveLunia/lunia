@@ -1,0 +1,15 @@
+html,
+body,
+#app {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas, var(--surface-app));
+  color: var(--ink, var(--text-primary));
+}

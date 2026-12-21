@@ -13,7 +13,8 @@ inline CSS @font-face declarations.
 These embedded font subsets remain subject to their respective
 open-source licenses listed below and are not relicensed under the
 Apache License, Version 2.0. Complete license texts are provided in the
-licenses/ directory.
+licenses/ directory of the source repository. The Python distributions
+do not ship these diagrams.
 
 ------------------------------------------------------------------------
 Xiaolai (Xiaolai SC)
@@ -77,3 +78,15 @@ back to Xiaolai for CJK characters.
 - Reserved Font Name(s): None declared in license header
   (Font metadata notes: "Excalifont is a trademark of Excalidraw.")
 - Full license text: licenses/OFL-1.1-Excalifont.txt
+
+Bundled WebUI fonts retain their original licenses. See
+lunia/static/fonts/*-LICENSE.txt in the installed package and
+frontend/packages/theme/fonts/*-LICENSE.txt in the source tree.
+Bundled JavaScript and CSS license notices are provided in WEBUI-LICENSES.md.
+
+Bundled WebUI resources
+- ChillRoundF and ChillRoundM (ChillType), JetBrains Mono and Nunito:
+  SIL Open Font License 1.1. See the three license files above.
+- Lucide icons: ISC and MIT (Feather-derived portions).
+- Vue Flow styles and Tailwind CSS: MIT.
+See WEBUI-LICENSES.md for the full attributions and license texts.

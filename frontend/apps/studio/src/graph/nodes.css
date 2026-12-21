@@ -1,0 +1,467 @@
+/* Node categories are independent of both socket data types and selection. */
+.studio-scope .blue {
+  --tint: #cfe4fc;
+  --tone: #295b92;
+  --night: #32547a;
+}
+.studio-scope .rose {
+  --tint: #f7d4df;
+  --tone: #983e63;
+  --night: #733b53;
+}
+.studio-scope .teal {
+  --tint: #c6e9e7;
+  --tone: #1b6966;
+  --night: #285b5e;
+}
+.studio-scope .plum {
+  --tint: #e4d7f7;
+  --tone: #704796;
+  --night: #5a4079;
+}
+.studio-scope .gold {
+  --tint: #f6e5b6;
+  --tone: #805c12;
+  --night: #705820;
+}
+.studio-scope .orange {
+  --tint: #f8d8bf;
+  --tone: #974b1f;
+  --night: #784725;
+}
+.studio-scope .green {
+  --tint: #d2e9c8;
+  --tone: #3c6d2a;
+  --night: #406138;
+}
+.studio-scope .iris {
+  --tint: #d4dbff;
+  --tone: #464da8;
+  --night: #454c86;
+}
+.studio-scope .slate {
+  --tint: #e0e4e9;
+  --tone: #424f60;
+  --night: #464d58;
+}
+.studio-scope .aqua {
+  --tint: #cce7f2;
+  --tone: #2a6074;
+  --night: #315368;
+}
+.studio-scope .coral {
+  --tint: #f6d0ce;
+  --tone: #9e423f;
+  --night: #763931;
+}
+.studio-scope .graphite {
+  --tint: #cbd0d4;
+  --tone: #292d34;
+  --night: #454749;
+}
+.studio-scope .node {
+  position: relative;
+  width: 226px;
+  min-height: 36px;
+  --rim: var(--node-border);
+  --elevation: var(--node-shadow);
+  --band: var(--tint);
+  --caption: color-mix(in srgb, var(--tone) 80%, var(--ink));
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    0 0 0 1px var(--rim),
+    var(--elevation);
+  transition:
+    box-shadow 0.16s,
+    opacity 0.13s;
+  animation: studio-arrive 0.15s ease-out;
+  font-size: 14px;
+}
+/* Vue Flow measures child sockets against the node wrapper on mount.
+   Animate opacity only so the first sample is also the settled position. */
+@keyframes studio-arrive {
+  from {
+    opacity: 0.2;
+  }
+}
+.studio-scope .node > header {
+  border-radius: 11px 11px 0 0;
+  height: 37px;
+  padding: 0 7px 0 13px;
+  background: var(--band);
+  color: var(--caption);
+  gap: 8px;
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--tone) 9%, transparent);
+  transition: background-color 0.16s;
+}
+.studio-scope .node > header strong {
+  letter-spacing: 0.015em;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 28px;
+}
+.studio-scope .node > header button {
+  padding: 0;
+  height: 23px;
+  width: 21px;
+  color: inherit;
+  opacity: 0.7;
+  border-radius: 4px;
+}
+.studio-scope .node > header button + button {
+  margin-left: -5px;
+}
+.studio-scope .node > header button svg {
+  width: 15px;
+  height: 15px;
+}
+.studio-scope .node > header button:hover:enabled {
+  background: #ffffff45;
+  color: inherit;
+  opacity: 1;
+}
+.studio-scope .node.folded header {
+  border-radius: 9px;
+}
+.studio-scope .node.folded .jacks {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  padding: 0;
+  height: 37px;
+  pointer-events: none;
+}
+.studio-scope .node.folded .jacks > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+.studio-scope .node.folded .jack {
+  height: 0;
+}
+.studio-scope .node.folded .jack span {
+  display: none;
+}
+[data-theme='graphite'] .studio-scope .node {
+  --band: var(--night);
+  --caption: color-mix(in srgb, var(--tint) 82%, white);
+}
+.studio-scope .vue-flow__node:hover .node,
+.studio-scope .node:focus-within {
+  --rim: color-mix(in srgb, var(--focus) 72%, var(--stroke));
+  --elevation: var(--lift);
+}
+.studio-scope .vue-flow__node .boxed {
+  outline: 1.6px dashed var(--focus);
+  outline-offset: 3px;
+}
+.studio-scope .vue-flow__node.selected .node,
+.studio-scope .vue-flow__node.selected .reroute {
+  box-shadow:
+    0 0 0 2px var(--focus),
+    0 0 0 5px color-mix(in srgb, var(--focus) 14%, transparent),
+    var(--node-shadow);
+}
+.studio-scope .vue-flow__node.dragging .node {
+  box-shadow:
+    0 0 0 2px var(--focus),
+    var(--lift);
+}
+.studio-scope .node:has(.vue-flow__handle.valid) {
+  box-shadow:
+    0 0 0 1.8px var(--focus),
+    var(--lift);
+}
+.studio-scope .vue-flow__node .node.executing {
+  box-shadow: 0 0 0 3px var(--orange);
+}
+.studio-scope .vue-flow__node.leaving,
+.studio-scope .vue-flow__edge.leaving {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.studio-scope .node.mutedNode {
+  opacity: 0.5;
+  filter: grayscale(0.9);
+}
+.studio-scope .breakpoint {
+  border-radius: 50%;
+  background: var(--bad);
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 1px #fff7;
+}
+.studio-scope .jacks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 8px 0;
+}
+.studio-scope .rightside {
+  text-align: right;
+}
+.studio-scope .jack {
+  position: relative;
+  height: 25px;
+  line-height: 25px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+.studio-scope .vue-flow__handle {
+  --port: var(--wire-any);
+  width: 11px;
+  height: 11px;
+  background: var(--port);
+  border-radius: 50%;
+  border: 1.5px solid var(--panel);
+  box-shadow: 0 0 0 1px var(--port);
+  transition:
+    box-shadow 0.14s,
+    background-color 0.14s,
+    opacity 0.12s;
+}
+.studio-scope .vue-flow__handle:after {
+  position: absolute;
+  content: '';
+  inset: -6px;
+  border-radius: 50%;
+}
+.studio-scope .vue-flow__handle.empty {
+  background: var(--panel);
+  border: 2px solid var(--port);
+  box-shadow: none;
+}
+.studio-scope .vue-flow__handle.available {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--port) 18%, transparent);
+}
+.studio-scope .vue-flow__handle:not(.incompatible):hover,
+.studio-scope .vue-flow__handle.valid,
+.studio-scope .vue-flow__handle.origin {
+  background: var(--port);
+  box-shadow:
+    0 0 0 2px var(--port),
+    0 0 0 6px color-mix(in srgb, var(--port) 23%, transparent);
+}
+.studio-scope .vue-flow__handle.valid:before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border: 1.5px solid var(--port);
+  border-radius: 50%;
+  animation: studio-catch 0.16s ease-out;
+}
+@keyframes studio-catch {
+  from {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+.studio-scope .vue-flow__handle.incompatible {
+  opacity: 0.19;
+  cursor: no-drop;
+}
+.studio-scope .jack span {
+  transition:
+    color 0.14s,
+    opacity 0.14s;
+}
+.studio-scope .jack:has(.incompatible) span {
+  opacity: 0.5;
+}
+.studio-scope .jack:has(.valid, .origin, .vue-flow__handle:hover:not(.incompatible)) span {
+  color: var(--accent);
+}
+.studio-scope .reroute {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.studio-scope .fields,
+.studio-scope .node-preview {
+  border-top: 1px solid var(--line);
+  padding: 10px 13px 12px;
+  display: grid;
+  gap: 6px;
+}
+.studio-scope .fields label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  white-space: nowrap;
+}
+.studio-scope .fields label.multiline {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+.studio-scope .fields .node-textarea {
+  width: 100%;
+  min-height: 44px;
+  max-height: 86px;
+  overflow-y: auto;
+  resize: none;
+  padding: 5px 7px;
+  font-size: 13px;
+  line-height: 1.5;
+  background-color: var(--field);
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.studio-scope .fields .node-textarea:hover {
+  border-color: var(--stroke);
+}
+.studio-scope .resize-edge {
+  position: absolute;
+  top: 38px;
+  right: -3px;
+  bottom: 8px;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.studio-scope .vue-flow__handle {
+  z-index: 5;
+}
+.studio-scope .resize-edge:after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 2px;
+  height: 26px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.14s;
+}
+.studio-scope .resize-edge:hover:after,
+.studio-scope .resize-edge.customized:hover:after {
+  background: var(--focus);
+}
+.studio-scope .fields label > span {
+  min-width: 51px;
+  margin-right: auto;
+  color: var(--text);
+}
+.studio-scope .fields input:not([type='checkbox'], [type='range']),
+.studio-scope .fields select {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 4px;
+  flex: 1;
+  font-size: 13.5px;
+}
+.studio-scope .fields select {
+  padding-right: 25px;
+}
+.studio-scope .fields label > span {
+  font-size: 13.5px;
+}
+.studio-scope .fields select,
+.studio-scope .fields input:not([type='checkbox'], [type='range']) {
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.studio-scope .fields select:hover,
+.studio-scope .fields input:not([type='checkbox'], [type='range']):hover {
+  border-color: var(--stroke);
+}
+.studio-scope .fields input[type='range'] {
+  width: 85px;
+  min-width: 0;
+  flex: 1;
+  height: 18px;
+  --track-ink: color-mix(in srgb, var(--tone) 66%, var(--tint));
+}
+[data-theme='graphite'] .studio-scope .fields input[type='range'] {
+  --track-ink: color-mix(in srgb, var(--night) 30%, var(--tint));
+}
+.studio-scope .fields output {
+  font-size: 13px;
+  color: var(--caption);
+  font-weight: 500;
+  min-width: 30px;
+  text-align: right;
+}
+.studio-scope .curve {
+  background:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 25% 33.333%;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  width: 100%;
+  margin-top: 2px;
+}
+.studio-scope .node-preview {
+  background: color-mix(in srgb, var(--field) 52%, transparent);
+  border-radius: 0 0 11px 11px;
+}
+.studio-scope .node-preview small {
+  gap: 5px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.studio-scope .node-preview p {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  color: var(--ink);
+}
+.studio-scope .vue-flow__edge-path {
+  stroke-width: 2.45;
+  stroke-linecap: round;
+  transition:
+    stroke-width 0.14s,
+    opacity 0.16s;
+}
+.studio-scope .vue-flow__edge-path.highlighted {
+  stroke-width: 3.2;
+}
+.studio-scope .wiring .vue-flow__edge-path {
+  opacity: 0.35;
+}
+.studio-scope .wiring .node:not(:has(.available, .origin)) {
+  opacity: 0.72;
+}
+.studio-scope .wire-base {
+  pointer-events: none;
+  fill: none;
+  stroke: var(--canvas);
+  stroke-opacity: 0.74;
+  stroke-width: 6;
+  vector-effect: non-scaling-stroke;
+}
+.studio-scope .vue-flow__edge:hover .vue-flow__edge-path,
+.studio-scope .vue-flow__edge.selected .vue-flow__edge-path {
+  stroke-width: 4;
+}
+.studio-scope .vue-flow__edge.selected .vue-flow__edge-path {
+  stroke: var(--accent) !important;
+}
+.studio-scope .vue-flow__edge.new .vue-flow__edge-path {
+  animation: join 0.38s ease-out;
+}
+@keyframes join {
+  0% {
+    stroke-width: 2.5;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0.88;
+    opacity: 0.72;
+  }
+  60% {
+    stroke-width: 4;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-width: 2.45;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0;
+  }
+}

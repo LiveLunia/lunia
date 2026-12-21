@@ -1,0 +1,574 @@
+.studio-scope,
+.studio-scope * {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--stroke) transparent;
+}
+.studio-scope main,
+.studio-scope .page,
+.page.studio-scope {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.studio-scope .row,
+.studio-scope button,
+.studio-scope .tools,
+.studio-scope footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio-scope .grow {
+  flex: 1;
+  min-width: 0;
+}
+.studio-scope button,
+.studio-scope input,
+.studio-scope textarea,
+.studio-scope select {
+  font: inherit;
+  font-variant-numeric: inherit;
+  color: inherit;
+  outline: none;
+}
+.studio-scope button,
+.studio-scope .row {
+  white-space: nowrap;
+}
+.studio-scope button {
+  border: 1px solid transparent;
+  cursor: pointer;
+  background: transparent;
+  justify-content: center;
+  border-radius: 6px;
+  padding: 0 10px;
+  height: 32px;
+  color: var(--text);
+  font-weight: 500;
+  flex-shrink: 0;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.studio-scope button:hover:enabled {
+  background: var(--hover);
+  color: var(--ink);
+}
+.studio-scope button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.studio-scope button.on,
+.studio-scope button.on:hover:enabled {
+  color: var(--accent);
+  background: var(--active);
+}
+.studio-scope button.primary {
+  color: #fff;
+  background: var(--solid);
+  font-weight: 500;
+  box-shadow:
+    inset 0 1px 0 #ffffff26,
+    0 2px 5px #3d4ca520;
+  padding: 0 16px;
+  height: 34px;
+}
+.studio-scope button.primary:hover:enabled {
+  color: #fff;
+  background: color-mix(in srgb, var(--solid) 86%, #3b3c83);
+}
+.studio-scope button.outline {
+  border-color: var(--stroke);
+  background: var(--panel);
+}
+.studio-scope button.icon {
+  width: 32px;
+  padding: 0;
+  gap: 0;
+}
+.studio-scope button.small {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  gap: 5px;
+}
+.studio-scope svg.lucide {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.8;
+}
+.studio-scope .small svg.lucide,
+.studio-scope svg.lucide.sm {
+  width: 14px;
+  height: 14px;
+}
+.studio-scope input:not([type='checkbox'], [type='range']),
+.studio-scope select,
+.studio-scope textarea {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 9px;
+  background-color: var(--field);
+  color: var(--ink);
+}
+.studio-scope select {
+  cursor: pointer;
+}
+.studio-scope textarea {
+  resize: vertical;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+.studio-scope input[type='checkbox'],
+.studio-scope input[type='range'] {
+  accent-color: var(--solid);
+  margin: 0;
+  cursor: pointer;
+}
+.studio-scope button:active:enabled:not(nav button) {
+  box-shadow: inset 0 1px 3px #232b5930;
+}
+.studio-scope select,
+.studio-scope textarea,
+.studio-scope input:not([type='checkbox'], [type='range']) {
+  transition:
+    background-color 0.14s,
+    border-color 0.14s;
+}
+.studio-scope select:hover,
+.studio-scope textarea:hover,
+.studio-scope input:not([type='checkbox'], [type='range']):hover {
+  border-color: var(--stroke);
+}
+.studio-scope select {
+  --chevron: var(--muted);
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 45%, var(--chevron) 45% 64%, transparent 64%),
+    linear-gradient(-45deg, transparent 45%, var(--chevron) 45% 64%, transparent 64%);
+  background-position:
+    right 13px center,
+    right 9px center;
+  background-size: 5px 6px;
+  background-repeat: no-repeat;
+  padding-right: 27px;
+}
+.studio-scope input[type='checkbox'] {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--panel);
+  display: grid;
+  place-items: center;
+}
+.studio-scope input[type='checkbox']:checked {
+  border-color: var(--solid);
+  background: var(--solid);
+}
+.studio-scope input[type='checkbox']:checked:after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border-left: 1.8px solid white;
+  border-bottom: 1.8px solid white;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.studio-scope input[type='range'] {
+  --track-ink: var(--focus);
+  appearance: none;
+  height: 18px;
+  background: linear-gradient(to right, var(--track-ink) var(--progress), var(--line) var(--progress)) left
+    center / 100% 5px no-repeat;
+  cursor: ew-resize;
+}
+.studio-scope input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 3px solid var(--track-ink);
+  box-shadow: 0 1px 2px #29336423;
+  transition: box-shadow 0.12s;
+}
+.studio-scope input[type='range']:hover::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--track-ink) 20%, transparent);
+}
+.studio-scope :where(input, select, textarea, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.studio-scope h1,
+.studio-scope h2,
+.studio-scope h3,
+.studio-scope p {
+  margin: 0;
+}
+.studio-scope h1 {
+  font-size: 18px;
+}
+.studio-scope h2 {
+  font-size: var(--title);
+}
+.studio-scope h3 {
+  font-size: 14px;
+}
+.studio-scope strong,
+.studio-scope h1,
+.studio-scope h2,
+.studio-scope h3 {
+  font-weight: 600;
+}
+.studio-scope .muted,
+.studio-scope small {
+  color: var(--muted);
+}
+.studio-scope small {
+  font-size: 12px;
+}
+.studio-scope .accent {
+  color: var(--accent);
+}
+.studio-scope .bad {
+  color: var(--bad);
+}
+.studio-scope .amber {
+  color: var(--amber);
+}
+.studio-scope .divider {
+  height: 18px;
+  width: 1px;
+  background: var(--line);
+  margin: 0 5px;
+  flex: none;
+}
+.studio-scope .mast {
+  height: var(--head);
+  background: var(--mast);
+  padding: 0 22px;
+  justify-content: space-between;
+  user-select: none;
+  z-index: 6;
+}
+.studio-scope .brand {
+  font-size: 22px;
+  color: var(--text);
+  letter-spacing: -0.045em;
+  font-weight: 500;
+  gap: 0.2em;
+  line-height: 1;
+}
+.studio-scope .brand b {
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: -0.055em;
+}
+.studio-scope .mast nav {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  height: var(--head);
+  gap: 4px;
+}
+.studio-scope .mast nav button {
+  position: relative;
+  height: calc(100% - 16px);
+  border: 0;
+  border-radius: 10px;
+  gap: 9px;
+  padding: 0 22px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+}
+.studio-scope .mast nav button:hover:enabled {
+  background: color-mix(in srgb, var(--bar) 60%, transparent);
+}
+.studio-scope .mast nav button.current,
+.studio-scope .mast nav button.current:hover:enabled {
+  color: var(--accent);
+  background: var(--bar);
+  font-weight: 600;
+  height: calc(100% - 9px);
+  margin-top: 9px;
+  padding-bottom: 6px;
+  border-radius: 13px 13px 0 0;
+}
+.studio-scope .mast nav button.current:before,
+.studio-scope .mast nav button.current:after {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  bottom: 0;
+  pointer-events: none;
+}
+.studio-scope .mast nav button.current:before {
+  right: 100%;
+  border-bottom-right-radius: 12px;
+  box-shadow: 6px 0 var(--bar);
+}
+.studio-scope .mast nav button.current:after {
+  left: 100%;
+  border-bottom-left-radius: 12px;
+  box-shadow: -6px 0 var(--bar);
+}
+.studio-scope .utilities {
+  gap: 4px;
+}
+.studio-scope .utilities button:not(.primary):hover:enabled {
+  background: var(--bar);
+}
+.studio-scope .utilities .divider {
+  background: var(--stroke);
+  margin: 0 10px;
+}
+.studio-scope .utilities svg.lucide {
+  width: 18px;
+  height: 18px;
+}
+.studio-scope #primary,
+#primary.studio-scope {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.studio-scope .tools {
+  padding: 0 18px;
+  min-height: var(--tool);
+  font-size: var(--label);
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+  box-shadow: 0 2px 7px #4e588808;
+  user-select: none;
+  gap: 5px;
+  z-index: 4;
+}
+.studio-scope .tools button {
+  height: 30px;
+  padding: 0 8px;
+}
+.studio-scope .tools button.icon {
+  padding: 0;
+  width: 30px;
+}
+.studio-scope footer {
+  height: var(--foot);
+  gap: 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+  padding: 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  user-select: none;
+}
+.studio-scope footer svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.studio-scope kbd,
+.studio-scope .key {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.studio-scope kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--stroke);
+  background: var(--bar);
+}
+.studio-scope .overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog, 82);
+  background: var(--veil);
+  display: grid;
+  place-items: center;
+}
+.studio-scope .dialog,
+.studio-scope .popup {
+  border: 1px solid var(--stroke);
+  background: var(--panel);
+  border-radius: 10px;
+  box-shadow: var(--float);
+  animation: studio-show 0.13s ease-out;
+}
+.studio-scope .dialog {
+  max-height: 90vh;
+  max-width: 94vw;
+  overflow: auto;
+  width: 640px;
+}
+.studio-scope .dialog > header,
+.studio-scope .pane-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px;
+  height: 52px;
+  border-bottom: 1px solid var(--line);
+}
+.studio-scope .dialog > header {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 2;
+}
+.studio-scope .dialog > header button:last-child {
+  margin-left: auto;
+}
+.studio-scope .popup {
+  position: fixed;
+  z-index: var(--z-popover, 75);
+  padding: 5px;
+  font-size: 13px;
+}
+.studio-scope .popup button {
+  width: 100%;
+  justify-content: flex-start;
+  height: 30px;
+  gap: 10px;
+}
+.studio-scope .popup button .key {
+  margin-left: auto;
+  padding-left: 18px;
+}
+.studio-scope hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 5px 0;
+}
+.studio-scope .toast {
+  position: fixed;
+  bottom: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--panel);
+  border-radius: 8px;
+  padding: 6px 10px 6px 16px;
+  z-index: 100;
+  box-shadow: var(--float);
+  font-size: 13px;
+}
+.studio-scope .toast button {
+  color: inherit;
+}
+.studio-scope .pop-enter-active,
+.studio-scope .pop-leave-active {
+  transition: opacity 0.16s;
+}
+.studio-scope .pop-enter-from,
+.studio-scope .pop-leave-to {
+  opacity: 0;
+}
+@keyframes studio-show {
+  from {
+    opacity: 0.05;
+    translate: 0 4px;
+  }
+}
+@media (min-width: 2200px) {
+  .studio-scope .brand {
+    font-size: 25px;
+  }
+  .studio-scope .mast nav button {
+    font-size: 17px;
+  }
+  .studio-scope {
+    --head: 64px;
+    --tool: 52px;
+    --foot: 35px;
+    --space: 36px;
+    font-size: 15px;
+  }
+  .studio-scope .tools {
+    font-size: 15px;
+  }
+}
+@media (max-width: 1150px) {
+  .studio-scope .mast nav {
+    left: 42%;
+    gap: 0;
+  }
+  .studio-scope .mast nav button {
+    padding: 0 10px;
+  }
+  .studio-scope .wide {
+    display: none !important;
+  }
+  .studio-scope .mast {
+    padding: 0 12px;
+  }
+}
+@media (max-width: 850px) {
+  .studio-scope .brand {
+    font-size: 0;
+    display: none;
+  }
+  .studio-scope .mast nav {
+    position: static;
+    transform: none;
+  }
+  .studio-scope .mast nav button {
+    font-size: 12px;
+    padding: 0 5px;
+    gap: 4px;
+  }
+  .studio-scope .utilities {
+    gap: 0;
+  }
+  .studio-scope .utilities .divider {
+    margin: 0 4px;
+  }
+  .studio-scope .tools,
+  .studio-scope footer {
+    overflow-x: auto;
+  }
+  .studio-scope .mast {
+    gap: 3px;
+  }
+  .studio-scope #primary button,
+  #primary.studio-scope button {
+    padding: 0 7px;
+  }
+}
+@media (max-width: 620px) {
+  .studio-scope .mast nav button svg,
+  .studio-scope .utilities .divider,
+  .studio-scope .utilities > button:first-child {
+    display: none;
+  }
+  .studio-scope .mast {
+    padding: 0 4px;
+  }
+  .studio-scope .utilities #primary button {
+    font-size: 12px;
+    gap: 3px;
+  }
+  .studio-scope .mast nav.row {
+    gap: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-scope,
+  .studio-scope *,
+  .studio-scope *::before,
+  .studio-scope *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

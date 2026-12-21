@@ -1,0 +1,55 @@
+/* Local Brand, Reading & Monospace Fonts (100% Offline, TrueType-Outline WOFF2)
+   - Latin / Digits: Nunito (UI/Headings) + JetBrains Mono (Code/YAML/Logs)
+   - CJK: ChillRoundF (Headings / Primary Nav / Node Titles) + ChillRoundM (Body / Prose / Params)
+   All fonts bundled under SIL Open Font License 1.1 (see packages/theme/fonts/*-LICENSE.txt). */
+
+@font-face {
+  font-family: 'Nunito';
+  src: url('/fonts/Nunito.woff2') format('woff2');
+  font-weight: 200 1000;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2212;
+}
+
+@font-face {
+  font-family: 'ChillRoundF';
+  src: url('/fonts/ChillRoundFRegular.woff2') format('woff2');
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'ChillRoundF';
+  src: url('/fonts/ChillRoundFBold.woff2') format('woff2');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'ChillRoundM';
+  src: url('/fonts/ChillRoundM.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2212;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2212;
+}

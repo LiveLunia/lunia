@@ -1,0 +1,56 @@
+import {
+  MessagesSquare,
+  Orbit,
+  HeartPulse,
+  Brain,
+  ChartSpline,
+  TextCursorInput,
+  Layers3,
+  Send,
+  Box,
+  Waypoints,
+  GitBranch,
+  Database,
+  FlaskConical,
+  Combine,
+  UserRound,
+  Blocks,
+  ScanEye,
+  Sticker,
+  Workflow,
+  AudioLines,
+  Clock,
+  Filter,
+  Sparkles,
+} from 'lucide-vue-next'
+import type { Group } from '../domain/graph'
+import { catalog } from '../domain/catalog'
+export const groups = {
+  事件输入: ['blue', MessagesSquare],
+  过滤与仲裁: ['iris', Filter],
+  调度控制: ['graphite', GitBranch],
+  角色主体: ['plum', UserRound],
+  情感与认知: ['rose', HeartPulse],
+  记忆与经历: ['teal', Brain],
+  数据处理: ['slate', Combine],
+  上下文: ['gold', Layers3],
+  模型协作: ['orange', Orbit],
+  工具与资源: ['aqua', Box],
+  行动输出: ['green', Send],
+  实验评估: ['coral', FlaskConical],
+} as const
+const overrides: Record<string, typeof Orbit> = {
+  Curve: ChartSpline,
+  Prompt: TextCursorInput,
+  Memory: Database,
+  Sticker,
+  Router: Waypoints,
+  Subgraph: Blocks,
+  Schedule: Workflow,
+  Preview: ScanEye,
+  Timer: Clock,
+  LLM: Sparkles,
+  Fast: AudioLines,
+}
+export const icon = (kind: string) => overrides[kind] ?? groups[catalog[kind].group][1]
+export const theme = (group: Group) => groups[group][0]

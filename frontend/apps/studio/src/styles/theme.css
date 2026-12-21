@@ -1,0 +1,165 @@
+.studio-scope {
+  --ui: var(--font-body);
+  --label: 13px;
+  --title: 16px;
+  font-family: var(--ui);
+  font-synthesis: none;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color-scheme: light;
+  /* Surfaces and typography stay neutral across workspaces. */
+  --canvas: #f6f6f4;
+  --grid-rgb: 112, 113, 116;
+  --bg: #eff0f1;
+  --mast: #ebeced;
+  --bar: #fbfbfb;
+  --panel: #fff;
+  --field: #f2f3f4;
+  --line: #e4e5e7;
+  --stroke: #cfd1d5;
+  --ink: #25272c;
+  --text: #41444c;
+  --muted: #686c75;
+  /* Brand is reserved for action and focus. */
+  --hover: #eaeefa;
+  --accent: #535fba;
+  --active: #e6e9ff;
+  --solid: #626ec6;
+  --focus: #7983df;
+  --amber: #9b6228;
+  --bad: #b64a68;
+  --shadow: 0 1px 3px #2525280a, 0 4px 12px #2929300b;
+  --float: 0 12px 36px #26293320, 0 2px 6px #29293112;
+  --veil: #2b2d3538;
+  --node-border: #bfc1c5b0;
+  --node-shadow: 0 2px 3px #2627270c, 0 7px 17px -4px #34353720;
+  --lift: 0 12px 28px -6px #34353836, 0 3px 6px #25252710;
+  /* Semantic inks, chart series and sockets do not inherit brand hues. */
+  --blue: #316ea9;
+  --rose: #b14572;
+  --plum: #8152b2;
+  --orange: #b3562c;
+  --teal: #187761;
+  --yellow: #8d6808;
+  --series-a: #7771cb;
+  --series-b: #d18768;
+  --series-c: #538ebf;
+  --series-d: #b95e90;
+  --wire-event: #c85250;
+  --wire-user: #9b6cc8;
+  --wire-model: #de7841;
+  --wire-text: #399975;
+  --wire-number: #4d88d1;
+  --wire-emotion: #d75989;
+  --wire-context: #cb9626;
+  --wire-prompt: #b56a35;
+  --wire-actor: #5262ad;
+  --wire-memory: #279aa6;
+  --wire-bool: #b73e5d;
+  --wire-flow: #454951;
+  --wire-resource: #9a9229;
+  --wire-intent: #9251a2;
+  --wire-any: #828996;
+  --wire-result: #77a043;
+  --wire-focus: #ce8837;
+  --wire-concern: #bb4773;
+  --wire-behavior: #388763;
+  --head: 56px;
+  --tool: 46px;
+  --foot: 32px;
+  --space: 24px;
+  color: var(--ink);
+  accent-color: var(--solid);
+}
+:root[data-theme='graphite'] .studio-scope {
+  color-scheme: dark;
+  --canvas: #1f2023;
+  --grid-rgb: 183, 187, 195;
+  --bg: #232427;
+  --mast: #202124;
+  --bar: #2a2c30;
+  --panel: #323439;
+  --field: #25272a;
+  --line: #44464c;
+  --stroke: #565960;
+  --ink: #f3f4f6;
+  --text: #dbdce1;
+  --muted: #b0b3bc;
+  --hover: #3e4354;
+  --accent: #b3b9ff;
+  --active: #3d456c;
+  --solid: #676fc2;
+  --focus: #a8b2ff;
+  --amber: #f3c78c;
+  --bad: #fc99ac;
+  --shadow: 0 2px 8px #080b1e35;
+  --float: 0 14px 38px #080b1e64;
+  --veil: #0c102660;
+  --node-border: #60636c99;
+  --node-shadow: 0 3px 9px #08090a40, 0 8px 20px -4px #08090a25;
+  --lift: 0 12px 28px #0404055c;
+  --blue: #83bdff;
+  --rose: #fa94be;
+  --plum: #cfabff;
+  --orange: #ffa179;
+  --teal: #6dddb7;
+  --yellow: #eaca61;
+  --series-a: #b3a3ff;
+  --series-b: #f5b491;
+  --series-c: #7fbfee;
+  --series-d: #e68ab2;
+  --wire-event: #f78474;
+  --wire-user: #c19bed;
+  --wire-model: #ff9f68;
+  --wire-text: #64c89a;
+  --wire-number: #7cb6ff;
+  --wire-emotion: #f383b1;
+  --wire-context: #e9c15a;
+  --wire-prompt: #e4a478;
+  --wire-actor: #929eff;
+  --wire-memory: #57cbd4;
+  --wire-bool: #ff6d8f;
+  --wire-flow: #e8eaed;
+  --wire-resource: #d1d969;
+  --wire-intent: #d88eea;
+  --wire-any: #b2b4bf;
+  --wire-result: #a7d472;
+  --wire-focus: #ffc485;
+  --wire-concern: #e69dc3;
+  --wire-behavior: #87e3c3;
+}
+/* Inherit graphite surfaces while keeping the chart labels and hover states. */
+:root[data-theme='graphite'] .studio-scope .benchmark,
+:root[data-theme='graphite'] .benchmark.studio-scope {
+  --hover: #393e5a;
+  --ink: #f1f3ff;
+  --text: #d6daf1;
+  --muted: #a6b0d0;
+  color: var(--ink);
+}
+@media (min-width: 2200px) {
+  .studio-scope {
+    --label: 14px;
+    --title: 17px;
+  }
+}
+.studio-scope ::selection {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--focus) 32%, var(--panel));
+}
+.studio-scope code,
+.studio-scope pre,
+.studio-scope kbd,
+.studio-scope output {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.studio-scope table,
+.studio-scope svg text {
+  font-family: var(--ui);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}

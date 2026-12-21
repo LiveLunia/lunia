@@ -1,0 +1,39 @@
+{
+  "name": "@lunia/studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shell": "./src/entries/shell.ts",
+    "./graph": "./src/entries/graph.ts",
+    "./lab": "./src/entries/lab.ts",
+    "./benchmark": "./src/entries/benchmark.ts",
+    "./keys-dialog": "./src/entries/keysDialog.ts"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "pnpm run typecheck && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:browser": "node tests/browser.mjs",
+    "screenshots": "node tests/screenshots.mjs",
+    "format": "prettier --write src tests vite.config.ts"
+  },
+  "dependencies": {
+    "@lunia/api-client": "workspace:*",
+    "@lunia/theme": "workspace:*",
+    "@lunia/ui": "workspace:*",
+    "@vue-flow/core": "^1.47.0",
+    "lucide-vue-next": "catalog:",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "catalog:",
+    "playwright-core": "^1.56.1",
+    "prettier": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vue-tsc": "catalog:"
+  }
+}

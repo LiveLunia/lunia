@@ -1,0 +1,491 @@
+/* ============================================================================
+   Lunia Shared Tactile Micro-Interaction & Overlay Motion System
+   Consumed by WebUI and shared UI primitives in @lunia/ui.
+   ============================================================================ */
+
+/* Typography Semantic Roles */
+.lunia-title {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: -0.015em;
+}
+
+.lunia-nav-primary {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-medium);
+}
+
+.lunia-nav-secondary {
+  font-family: var(--font-body);
+  font-weight: var(--font-weight-regular);
+}
+
+/* Dotted Lavender-Alabaster Workspace Canvas */
+.lunia-dot-bg {
+  background-color: var(--surface-app);
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Smooth Accordion Reveal (Zero Layout Snap) */
+.lunia-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 190ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+
+.lunia-accordion[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.lunia-accordion > div {
+  overflow: hidden;
+}
+
+/* Smooth In-Place Content Swap */
+.lunia-swap-enter-active {
+  transition:
+    opacity 155ms var(--ease-out),
+    transform 155ms var(--ease-out);
+}
+.lunia-swap-leave-active {
+  transition:
+    opacity 100ms var(--ease-out),
+    transform 100ms var(--ease-out);
+  pointer-events: none;
+}
+.lunia-swap-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+.lunia-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
+/* 1. Actionable Controls (Buttons, Nav Items, Icon Buttons) */
+.lunia-press {
+  transition:
+    transform var(--dur-release) var(--ease-release),
+    background-color var(--dur-hover) ease,
+    border-color var(--dur-hover) ease,
+    color var(--dur-hover) ease,
+    box-shadow var(--dur-hover) ease,
+    opacity var(--dur-hover) ease;
+}
+
+.lunia-press:active:not(:disabled) {
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-out);
+}
+
+/* 2. Small Functional & Read-Only Chips */
+.lunia-chip-tactile {
+  display: inline-flex;
+  align-items: center;
+  user-select: text;
+  transition:
+    transform var(--dur-release) var(--ease-release),
+    background-color var(--dur-hover) ease,
+    color var(--dur-hover) ease,
+    filter var(--dur-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lunia-chip-tactile:hover {
+    filter: brightness(0.945);
+    box-shadow: inset 0 0 0 1px var(--accent-ring-hover);
+  }
+}
+
+.lunia-chip-tactile:active {
+  transform: scale(0.965);
+  filter: brightness(0.9);
+  box-shadow: inset 0 0 0 1px var(--accent-ring-press);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-out);
+}
+
+/* 3. Read-Only Metadata & Path Identifiers (never scales text) */
+.lunia-ink-tactile {
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+  margin-inline: -5px;
+  transition:
+    background-color var(--dur-hover) ease,
+    color var(--dur-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lunia-ink-tactile:hover {
+    background-color: var(--accent-tint-hover);
+    color: var(--text-primary);
+  }
+}
+
+.lunia-ink-tactile:active {
+  background-color: var(--accent-tint-press);
+  color: var(--accent-primary);
+  transition-duration: var(--dur-press);
+}
+
+/* 4. Section & Document Headings */
+.lunia-heading-tactile {
+  transition: color var(--dur-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lunia-heading-tactile:hover {
+    color: var(--accent-primary);
+  }
+}
+
+.lunia-heading-tactile:active {
+  color: var(--accent-hover);
+  transition-duration: var(--dur-press);
+}
+
+/* 5. Form Field Pairs */
+.lunia-field > span,
+.lunia-field > div > span:first-child {
+  transition: color var(--dur-hover) ease;
+}
+
+.lunia-field input,
+.lunia-field select,
+.lunia-field textarea {
+  transition:
+    border-color var(--dur-hover) ease,
+    background-color var(--dur-hover) ease,
+    box-shadow var(--dur-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lunia-field:hover > span,
+  .lunia-field:hover > div > span:first-child {
+    color: var(--text-primary);
+  }
+
+  .lunia-field:hover input:not(:focus),
+  .lunia-field:hover select:not(:focus),
+  .lunia-field:hover textarea:not(:focus) {
+    border-color: var(--border-strong);
+    background-color: var(--surface-hover);
+  }
+}
+
+.lunia-field:has(> span:active) input:not(:focus),
+.lunia-field:has(> div > span:first-child:active) input:not(:focus),
+.lunia-field:has(> span:active) select:not(:focus) {
+  border-color: var(--accent-border);
+  transition-duration: var(--dur-press);
+}
+
+/* 6. Read-Only Content Blocks & Group Rows */
+.lunia-surface-tactile {
+  transition: background-color var(--dur-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lunia-surface-tactile:hover {
+    background-color: var(--surface-hover);
+  }
+}
+
+.lunia-surface-tactile:active:not(
+    :has(
+        button:active,
+        input:active,
+        select:active,
+        textarea:active,
+        .lunia-chip-tactile:active,
+        .lunia-ink-tactile:active
+      )
+  ) {
+  background-color: var(--surface-muted);
+  transition-duration: var(--dur-press);
+}
+
+/* Light-Theme Syntax Highlighting Classes */
+.syn-tag {
+  color: var(--syn-tag);
+  font-weight: var(--font-weight-medium);
+}
+.syn-attr {
+  color: var(--syn-attr);
+}
+.syn-string {
+  color: var(--syn-string);
+}
+.syn-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.syn-number {
+  color: var(--syn-number);
+  font-weight: var(--font-weight-medium);
+}
+.syn-punct {
+  color: var(--syn-punct);
+}
+
+@media (hover: none) {
+  .lunia-press:hover,
+  .lunia-chip-tactile:hover {
+    transform: none;
+    filter: none;
+  }
+}
+
+/* Interruptible Origin-Aware Popover */
+.lunia-popover {
+  transform-origin: var(--reka-popover-content-transform-origin, top center);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    transform var(--dur-in) var(--ease-out),
+    opacity var(--dur-in) var(--ease-out);
+}
+@starting-style {
+  .lunia-popover[data-state='open'] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.lunia-popover[data-state='closed'] {
+  opacity: 0;
+  transform: scale(0.975);
+  pointer-events: none;
+  transition-duration: var(--dur-out);
+}
+
+/* Calm Tooltip */
+.lunia-tooltip {
+  transform-origin: var(--reka-tooltip-content-transform-origin, top center);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    transform 120ms var(--ease-out),
+    opacity 120ms var(--ease-out);
+}
+@starting-style {
+  .lunia-tooltip[data-state='delayed-open'] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.lunia-tooltip[data-state='instant-open'] {
+  transition-duration: 0ms;
+}
+.lunia-tooltip[data-state='closed'] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 90ms;
+}
+
+/* Centered Dialog */
+.lunia-scrim {
+  opacity: 1;
+  transition: opacity 150ms var(--ease-out);
+}
+@starting-style {
+  .lunia-scrim[data-state='open'] {
+    opacity: 0;
+  }
+}
+.lunia-scrim[data-state='closed'] {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--dur-out);
+}
+
+.lunia-modal {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    transform var(--dur-modal) var(--ease-out),
+    opacity var(--dur-modal) var(--ease-out);
+}
+@starting-style {
+  .lunia-modal[data-state='open'] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+}
+.lunia-modal[data-state='closed'] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.98);
+  pointer-events: none;
+  transition-duration: var(--dur-modal-out);
+}
+
+/* Vue Transitions */
+.lunia-fade-enter-active {
+  transition:
+    opacity var(--dur-in) var(--ease-out),
+    transform var(--dur-in) var(--ease-out);
+}
+.lunia-fade-leave-active {
+  transition:
+    opacity var(--dur-out) var(--ease-out),
+    transform var(--dur-out) var(--ease-out);
+  pointer-events: none;
+}
+.lunia-fade-enter-from,
+.lunia-fade-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.985);
+}
+
+.lunia-toast-enter-active,
+.lunia-toast-move {
+  transition:
+    transform 200ms var(--ease-out),
+    opacity 170ms var(--ease-out);
+}
+.lunia-toast-leave-active {
+  transition:
+    transform 130ms var(--ease-out),
+    opacity 120ms var(--ease-out);
+  pointer-events: none;
+}
+.lunia-toast-enter-from,
+.lunia-toast-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+}
+
+/* Framework-Independent Shared Overlay Primitives (@lunia/ui in both Tailwind & Standalone Studio) */
+.lunia-ui-context-menu {
+  position: fixed;
+  z-index: var(--z-context-menu);
+  min-width: 216px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: var(--font-size-ui);
+  box-shadow: var(--shadow-float);
+}
+
+.lunia-ui-context-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border-subtle);
+}
+
+.lunia-ui-context-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-ctrl);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lunia-ui-context-item:hover:not(:disabled) {
+  background: var(--surface-recess);
+}
+
+.lunia-ui-context-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lunia-ui-context-item.is-danger {
+  color: var(--status-danger);
+}
+
+.lunia-ui-context-item.is-danger:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+}
+
+.lunia-ui-context-kbd {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-micro);
+  font-weight: var(--font-weight-regular);
+  color: var(--text-subtle);
+}
+
+.lunia-ui-popover {
+  z-index: var(--z-popover);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  padding: 14px;
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  box-shadow: var(--shadow-float);
+  outline: none;
+}
+
+.lunia-ui-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-scrim);
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
+
+.lunia-ui-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: var(--z-dialog);
+  width: calc(100vw - 2rem);
+  max-width: 32rem;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  padding: 24px;
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  box-shadow: var(--shadow-modal);
+  outline: none;
+}
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+  .lunia-press:active:not(:disabled),
+  .lunia-chip-tactile:active {
+    transform: none !important;
+  }
+  .lunia-popover,
+  .lunia-tooltip,
+  .lunia-scrim,
+  .lunia-modal,
+  .lunia-fade-enter-active,
+  .lunia-fade-leave-active,
+  .lunia-toast-enter-active,
+  .lunia-toast-leave-active,
+  .lunia-toast-move,
+  .lunia-swap-enter-active,
+  .lunia-swap-leave-active {
+    transition-property: opacity !important;
+    transition-duration: 90ms !important;
+    transform: none !important;
+  }
+}

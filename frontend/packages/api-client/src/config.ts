@@ -1,0 +1,142 @@
+import { requestJson } from './http'
+
+/** Exact backend M3 OpenAPI schemas (strict=True, extra="forbid"). */
+export interface BackendProvider {
+  base_url: string
+  enabled: boolean
+}
+
+export interface BackendGeneration {
+  temperature: number | null
+  max_tokens: number | null
+  reasoning_effort: string | null
+}
+
+export interface BackendModel {
+  provider: string
+  model_id: string
+  generation: BackendGeneration | null
+}
+
+export interface BackendLLM {
+  providers: Record<string, BackendProvider>
+  models: Record<string, BackendModel>
+}
+
+export interface BackendNapCat {
+  adapter_id: string
+  url: string
+}
+
+export interface BackendResponsePolicy {
+  private_allowlist: string[]
+  group_trigger: string
+}
+
+export interface BackendActor {
+  id: string
+  name: string
+  chat_model: string
+  response: BackendResponsePolicy
+}
+
+export interface BackendHarness {
+  max_turns: number
+}
+
+export interface BackendEditableConfig {
+  napcat: BackendNapCat
+  llm: BackendLLM
+  actor: BackendActor
+  harness: BackendHarness
+}
+
+export type BackendSecretSource = 'local' | 'environment' | 'none'
+
+export interface BackendSecretState {
+  configured: boolean
+  source: BackendSecretSource
+  preview: string | null
+}
+
+export interface BackendConfigSnapshot {
+  revision: string
+  config: BackendEditableConfig
+  secrets: Record<string, BackendSecretState>
+  restart_required: boolean
+}
+
+export type BackendPromptName = 'system' | 'personality' | 'perception' | 'xmlite'
+export type BackendPromptSource = 'inline' | 'file' | 'inactive'
+
+export interface BackendPromptItem {
+  content: string
+  source: BackendPromptSource
+}
+
+export interface BackendPromptsResponse {
+  revision: string
+  prompts: Record<BackendPromptName, BackendPromptItem>
+  restart_required: boolean
+}
+
+export function fetchBackendConfig(): Promise<BackendConfigSnapshot> {
+  return requestJson<BackendConfigSnapshot>('/config', {
+    method: 'GET',
+  })
+}
+
+export function validateBackendConfig(
+  revision: string,
+  config: BackendEditableConfig,
+): Promise<void> {
+  return requestJson<void>('/config/validate', {
+    method: 'POST',
+    body: { revision, config },
+  })
+}
+
+export function saveBackendConfig(
+  revision: string,
+  config: BackendEditableConfig,
+): Promise<BackendConfigSnapshot> {
+  return requestJson<BackendConfigSnapshot>('/config', {
+    method: 'PUT',
+    body: { revision, config },
+  })
+}
+
+export function updateBackendSecret(
+  revision: string,
+  provider: string | null,
+  value: string | null,
+): Promise<BackendConfigSnapshot> {
+  return requestJson<BackendConfigSnapshot>('/config/secret', {
+    method: 'PUT',
+    body: { revision, provider, value },
+  })
+}
+
+export function probeBackendProvider(revision: string, provider: string): Promise<void> {
+  return requestJson<void>('/config/test', {
+    method: 'POST',
+    body: { revision, provider },
+  })
+}
+
+export function fetchBackendPrompts(): Promise<BackendPromptsResponse> {
+  return requestJson<BackendPromptsResponse>('/prompts', {
+    method: 'GET',
+  })
+}
+
+export function saveBackendPrompt(
+  revision: string,
+  name: BackendPromptName,
+  content: string,
+): Promise<BackendPromptsResponse> {
+  return requestJson<BackendPromptsResponse>('/prompts', {
+    method: 'PUT',
+    body: { revision, name, content },
+  })
+}

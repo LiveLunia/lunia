@@ -3,6 +3,7 @@
 /ref/
 /docs/research/
 /docs/drafts/
+/docs/integration/
 
 # Python
 .venv/
@@ -17,6 +18,9 @@ build/
 # Node / Frontend
 node_modules/
 dist/
+*.tsbuildinfo
+.test-results/
+/frontend/apps/studio/screenshots/
 
 # Local configuration
 /data/

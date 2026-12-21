@@ -1,0 +1,341 @@
+/* ============================================================================
+   Lunia Unified Design Tokens — Two-Layer Architecture (Primitive -> Semantic)
+   Single Source of Truth synced 1:1 with DESIGN.md.
+   Zero raw hex/rgba values should appear in component styles.
+   ============================================================================ */
+
+:root {
+  /* --------------------------------------------------------------------------
+     LAYER 1 · PRIMITIVE PALETTE (Raw Scale — Do not use directly in components)
+     -------------------------------------------------------------------------- */
+
+  /* Neutral Lavender-Tinted Alabaster & Slate Scale */
+  --color-neutral-0: #ffffff;
+  --color-neutral-25: #faf9fd;
+  --color-neutral-50: #f8f7fc;
+  --color-neutral-100: #f6f5fa;
+  --color-neutral-150: #f2f1f7;
+  --color-neutral-200: #efedf6;
+  --color-neutral-250: #eceaf4;
+  --color-neutral-300: #e6e3f0;
+  --color-neutral-350: #e5e1f3;
+  --color-neutral-400: #d0cbe0;
+  --color-neutral-500: #9691ab;
+  --color-neutral-600: #6e6985;
+  --color-neutral-700: #4b475f;
+  --color-neutral-800: #272436;
+  --color-neutral-900: #181622;
+
+  /* Brand Soft Blue-Purple Scale */
+  --color-purple-50: #f2eeff;
+  --color-purple-100: #e9e2ff;
+  --color-purple-150: #e7e0ff;
+  --color-purple-200: #dfd5ff;
+  --color-purple-250: #d8cffb;
+  --color-purple-300: #ae98ff;
+  --color-purple-400: #9482e3;
+  --color-purple-450: #7b67d4;
+  --color-purple-500: #624dc0;
+  --color-purple-600: #513dad;
+
+  /* Soft Pink-Purple (Running State & Secondary Accent) */
+  --color-rose-50: #f6ecfb;
+  --color-rose-100: #efe0f8;
+  --color-rose-200: #e3cef2;
+  --color-rose-300: #d99cd0;
+  --color-rose-500: #9157c6;
+  --color-rose-600: #6a46b8;
+
+  /* Calm Indigo (Info & Starting State) */
+  --color-indigo-50: #eef2fd;
+  --color-indigo-100: #e4eafb;
+  --color-indigo-200: #cedaf7;
+  --color-indigo-500: #546fc6;
+  --color-indigo-600: #3f5bb4;
+  --color-indigo-700: #3558a8;
+
+  /* Calm Emerald (Success & String Syntax) */
+  --color-emerald-50: #ecf7f1;
+  --color-emerald-200: #c7e6d6;
+  --color-emerald-600: #256e55;
+  --color-emerald-700: #1f744f;
+
+  /* Calm Amber (Warning) */
+  --color-amber-50: #fcf4e8;
+  --color-amber-200: #efd8b4;
+  --color-amber-700: #97580d;
+
+  /* Restrained Crimson (Error & Danger) */
+  --color-crimson-50: #fdf0f3;
+  --color-crimson-100: #f9e2e8;
+  --color-crimson-150: #f7dfe3;
+  --color-crimson-200: #f2c8d2;
+  --color-crimson-500: #c64659;
+  --color-crimson-600: #b83145;
+
+  /* Syntax Plum Accent */
+  --color-plum-600: #8b4eb8;
+
+  /* Dark Surface Primitives (Tooltips & Reserved Dark Theme) */
+  --color-obsidian-950: #16151e;
+  --color-obsidian-900: #1e1d29;
+  --color-obsidian-800: #272536;
+  --color-obsidian-700: #312e42;
+  --color-obsidian-400: #8c86a4;
+  --color-obsidian-200: #b9b4cc;
+  --color-obsidian-50: #eeecf5;
+
+  /* --------------------------------------------------------------------------
+     LAYER 2 · SEMANTIC TOKENS (All components MUST consume only Layer 2 tokens)
+     -------------------------------------------------------------------------- */
+
+  /* Typography Families (Latin first so Nunito / JetBrains Mono pair with ChillRoundF / M) */
+  --font-heading: 'Nunito', 'ChillRoundF', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --font-body: 'Nunito', 'ChillRoundM', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --font-sans: var(--font-body);
+  --font-mono: 'JetBrains Mono', 'ChillRoundM', ui-monospace, 'Cascadia Code', monospace;
+
+  /* Typography Scale (Chinese-First Reading Rhythm, Strict >= 12px Floor) */
+  --font-size-micro: 0.75rem;      /* 12px — keycaps, line numbers, mono level badges */
+  --font-size-sm: 0.8125rem;       /* 13px — metadata, timestamps, file paths */
+  --font-size-ui: 0.875rem;        /* 14px — buttons, toolbar actions, compact controls */
+  --font-size-nav-2: 0.875rem;     /* 14px — secondary navigation items */
+  --font-size-code: 0.875rem;      /* 14px — YAML & live logs */
+  --font-size-body: 0.9375rem;     /* 15px — form labels, inputs, readable prose */
+  --font-size-nav-1: 0.9375rem;    /* 15px — primary navigation & character name */
+  --font-size-editor: 1rem;        /* 16px — long-form Prompt Editor canvas */
+  --font-size-h2: 1.0625rem;       /* 17px — dialog & subsection titles */
+  --font-size-h1: 1.125rem;        /* 18px — primary page/card titles */
+
+  /* Font Weights (Matched to Nunito variable axis + ChillRoundF Regular/Bold) */
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  /* Line Heights */
+  --leading-tight: 1.35;
+  --leading-ui: 1.45;
+  --leading-body: 1.72;
+  --leading-code: 1.75;
+  --leading-editor: 1.86;
+
+  /* Surfaces */
+  --surface-app: var(--color-neutral-100);
+  --surface-panel: var(--color-neutral-0);
+  --surface-hover: var(--color-neutral-25);
+  --surface-muted: var(--color-neutral-150);
+  --surface-recess: var(--color-neutral-250);
+  --surface-press: var(--color-neutral-350);
+  --surface-selected: var(--color-purple-50);
+  --surface-code: var(--color-neutral-50);
+  --canvas-dot: rgba(114, 106, 152, 0.16);
+
+  /* Text Hierarchy (All primary/secondary >= 4.8:1 WCAG AA) */
+  --text-primary: var(--color-neutral-900);
+  --text-prose: var(--color-neutral-800);
+  --text-secondary: var(--color-neutral-700);
+  --text-muted: var(--color-neutral-600);
+  --text-subtle: var(--color-neutral-500);
+  --text-inverse: var(--color-neutral-0);
+
+  /* Borders & Seams */
+  --border-default: var(--color-neutral-300);
+  --border-subtle: var(--color-neutral-200);
+  --border-strong: var(--color-neutral-400);
+  --border-focus: var(--color-purple-300);
+  --border-float: #e4dff1;
+  --border-float-hover: #d1c9e6;
+
+  /* Brand Accents & Interactive Tints */
+  --accent-primary: var(--color-purple-500);
+  --accent-hover: var(--color-purple-600);
+  --accent-soft: var(--color-purple-300);
+  --accent-wash: var(--color-purple-50);
+  --accent-wash-hover: var(--color-purple-100);
+  --accent-wash-strong: var(--color-purple-150);
+  --accent-border: var(--color-purple-250);
+  --accent-active-line: rgba(174, 152, 255, 0.08);
+  --accent-selection: rgba(174, 152, 255, 0.28);
+  --accent-tint-hover: rgba(98, 77, 192, 0.065);
+  --accent-tint-press: rgba(98, 77, 192, 0.125);
+  --accent-ring-hover: rgba(98, 77, 192, 0.14);
+  --accent-ring-press: rgba(98, 77, 192, 0.24);
+
+  /* Scrollbar Tints */
+  --scrollbar-thumb: rgba(110, 105, 133, 0.2);
+  --scrollbar-thumb-hover: rgba(110, 105, 133, 0.36);
+
+  /* Character Runtime Four-State System (Zero Traffic-Light Green Dot!) */
+  --status-running-bg: var(--color-rose-50);
+  --status-running-bg-hover: var(--color-rose-100);
+  --status-running-border: var(--color-rose-200);
+  --status-running-text: var(--color-rose-600);
+  --status-running-sub: var(--color-rose-500);
+
+  --status-stopped-bg: #f2f1f6;
+  --status-stopped-bg-hover: #e9e7f0;
+  --status-stopped-border: #e0dee9;
+  --status-stopped-text: #5d5873;
+  --status-stopped-sub: #7b7692;
+
+  --status-starting-bg: var(--color-indigo-50);
+  --status-starting-bg-hover: var(--color-indigo-100);
+  --status-starting-border: var(--color-indigo-200);
+  --status-starting-text: var(--color-indigo-600);
+  --status-starting-sub: var(--color-indigo-500);
+
+  --status-error-bg: var(--color-crimson-50);
+  --status-error-bg-hover: var(--color-crimson-100);
+  --status-error-border: var(--color-crimson-200);
+  --status-error-text: var(--color-crimson-600);
+  --status-error-sub: var(--color-crimson-500);
+
+  /* General Semantic Status Accents */
+  --status-success: var(--color-emerald-700);
+  --status-success-bg: var(--color-emerald-50);
+  --status-success-border: var(--color-emerald-200);
+
+  --status-warning: var(--color-amber-700);
+  --status-warning-bg: var(--color-amber-50);
+  --status-warning-border: var(--color-amber-200);
+
+  --status-danger: var(--color-crimson-600);
+  --status-danger-bg: var(--color-crimson-50);
+  --status-danger-bg-hover: var(--color-crimson-150);
+  --status-danger-border: var(--color-crimson-200);
+
+  --status-info: var(--color-indigo-600);
+  --status-info-bg: var(--color-indigo-50);
+  --status-info-border: var(--color-indigo-200);
+
+  /* Light-Theme Code & XMLite Syntax Highlighting */
+  --code-surface: var(--surface-code);
+  --code-border: var(--border-default);
+  --code-text: var(--color-neutral-800);
+  --syn-tag: var(--color-purple-500);
+  --syn-attr: var(--color-plum-600);
+  --syn-string: var(--color-emerald-600);
+  --syn-comment: #857f9c;
+  --syn-number: var(--color-indigo-700);
+  --syn-punct: #8d87a4;
+
+  /* Data / Token Breakdown Series */
+  --series-1: var(--color-purple-500);
+  --series-2: var(--color-purple-450);
+  --series-3: var(--color-purple-400);
+  --series-4: var(--color-purple-300);
+  --series-5: var(--color-indigo-500);
+
+  /* Tooltip Surface (High-Contrast Floating Pill) */
+  --tooltip-bg: var(--color-obsidian-900);
+  --tooltip-border: var(--color-obsidian-700);
+  --tooltip-text: var(--color-obsidian-50);
+  --tooltip-muted: var(--color-obsidian-200);
+  --tooltip-kbd-bg: rgba(255, 255, 255, 0.1);
+
+  /* Spacing Rhythm (4px base grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Layered Concentric Rounded-Rectangle Radii (Zero Arbitrary 9999px Capsules) */
+  --radius-bar: 3px;        /* Progress / distribution strips */
+  --radius-xs: 5px;         /* Compact mono badges (DEBUG/INFO/WARN/ERROR, kbd) */
+  --radius-tag: 6px;        /* Functional tags (chat/tool/vision, role/plugin badges) */
+  --radius-sm: 8px;         /* Nav items, standard buttons, inputs */
+  --radius-ctrl: 8px;       /* Toolbar & icon controls */
+  --radius-status: 10px;    /* Character status block nested inside 16px nav card */
+  --radius-md: 12px;        /* Popovers, context menus, local YAML frames, toasts */
+  --radius-toolbar: 14px;   /* Top floating action bar */
+  --radius-lg: 16px;        /* Central content card, floating panels, dialogs */
+  --radius-card: 16px;
+
+  /* Control Geometry & Icon Sizes */
+  --ctrl-xs: 28px;
+  --ctrl-sm: 32px;
+  --ctrl-md: 36px;
+  --ctrl-lg: 40px;
+  --toolbar-height: 46px;
+  --icon-xs: 14px;
+  --icon-sm: 16px;
+  --icon-md: 18px;
+
+  /* Elevation & Shadows */
+  --scrim: rgba(24, 22, 34, 0.24);
+  --shadow-xs: 0 1px 2px rgba(24, 22, 34, 0.045);
+  --shadow-card: 0 1px 3px rgba(24, 22, 34, 0.04), 0 12px 32px -18px rgba(98, 77, 192, 0.12);
+  --shadow-toolbar: 0 2px 8px rgba(24, 22, 34, 0.045), 0 10px 24px -10px rgba(98, 77, 192, 0.14);
+  --shadow-float: 0 2px 8px rgba(24, 22, 34, 0.06), 0 14px 30px -10px rgba(24, 22, 34, 0.13);
+  --shadow-modal: 0 4px 16px rgba(24, 22, 34, 0.08), 0 24px 56px -12px rgba(24, 22, 34, 0.2);
+
+  /* Motion Curves & Calibrated Durations */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-spring: cubic-bezier(0.22, 1.14, 0.36, 1);
+  --ease-release: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --ease-choreo: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-hover: 135ms;
+  --dur-press: 80ms;
+  --dur-release: 185ms;
+  --dur-in: 170ms;
+  --dur-out: 115ms;
+  --dur-modal: 190ms;
+  --dur-modal-out: 130ms;
+  --dur-choreo: 250ms;
+
+  /* Overlay Z-Index Layers */
+  --z-panel: 30;
+  --z-toolbar: 36;
+  --z-inspector: 48;
+  --z-popover: 75;
+  --z-scrim: 78;
+  --z-dialog: 82;
+  --z-tooltip: 85;
+  --z-context-menu: 92;
+  --z-palette: 95;
+  --z-toast: 96;
+}
+
+/* Reserved Dark-Theme Semantic Overrides (Activated only when data-theme="dark") */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --surface-app: var(--color-obsidian-950);
+  --surface-panel: var(--color-obsidian-900);
+  --surface-hover: #242232;
+  --surface-muted: #21202e;
+  --surface-recess: var(--color-obsidian-800);
+  --surface-press: #302d42;
+  --surface-selected: #2d2648;
+  --surface-code: #1a1924;
+  --canvas-dot: rgba(174, 152, 255, 0.14);
+
+  --text-primary: var(--color-obsidian-50);
+  --text-prose: var(--color-obsidian-50);
+  --text-secondary: var(--color-obsidian-200);
+  --text-muted: var(--color-obsidian-400);
+  --text-subtle: #6e6985;
+
+  --border-default: var(--color-obsidian-700);
+  --border-subtle: #282638;
+  --border-strong: #46415e;
+  --border-float: #36324a;
+  --border-float-hover: #4b4568;
+
+  --accent-primary: #a28eff;
+  --accent-hover: #b6a6ff;
+  --accent-wash: rgba(162, 142, 255, 0.16);
+  --accent-wash-hover: rgba(162, 142, 255, 0.24);
+  --accent-border: rgba(162, 142, 255, 0.38);
+
+  --code-text: var(--color-obsidian-50);
+  --syn-tag: #b6a6ff;
+  --syn-attr: #dba6f7;
+  --syn-string: #7de2bd;
+  --syn-number: #8fb4ff;
+  --syn-comment: #857fa0;
+  --syn-punct: #9b95b5;
+}

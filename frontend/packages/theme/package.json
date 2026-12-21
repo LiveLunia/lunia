@@ -1,0 +1,16 @@
+{
+  "name": "@lunia/theme",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./fonts.css": "./src/fonts.css",
+    "./tokens.css": "./src/tokens.css",
+    "./interactions.css": "./src/interactions.css",
+    "./studio-bridge.css": "./src/studio-bridge.css",
+    "./vite-fonts-plugin.mjs": {
+      "types": "./vite-fonts-plugin.d.ts",
+      "import": "./vite-fonts-plugin.mjs"
+    }
+  }
+}
