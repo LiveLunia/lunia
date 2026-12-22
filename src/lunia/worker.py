@@ -37,6 +37,9 @@ class ForwardLogs(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if record.levelno < logging.INFO and not opt_in_debug_enabled():
             return
+        if ended := getattr(record, "turn_end", None):
+            send(type="turn_end", turn_id=ended, steps=getattr(record, "steps", None))
+            return
         channel = getattr(record, "channel", None)
         if channel in ("raw", "formatted"):
             return

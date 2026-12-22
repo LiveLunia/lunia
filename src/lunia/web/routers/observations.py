@@ -17,16 +17,25 @@ async def turns(request: Request) -> list[RequestSummary]:
 
 
 @router.get("/turns/{turn_id}", dependencies=[Depends(require_admin)])
-async def detail(turn_id: str, request: Request) -> list[RequestDetail]:
+async def detail(
+    turn_id: str, request: Request, runtime_id: str | None = None
+) -> list[RequestDetail]:
     history: Observations = request.app.state.application.history
-    items = [item for item in history.requests if item.turn_id == turn_id]
+    items = [
+        item
+        for item in history.requests
+        if item.turn_id == turn_id
+        and (runtime_id is None or item.runtime_id == runtime_id)
+    ]
     if not items:
         raise AuthError(404, "unknown_turn", "轮次不存在或已过期")
     return items
 
 
 @router.websocket("/ws/logs")
-async def logs(ws: WebSocket) -> None:
+async def logs(
+    ws: WebSocket, after: int | None = None, stream_id: str | None = None
+) -> None:
     from ..app import trusted
 
     auth = ws.app.state.auth
@@ -42,12 +51,29 @@ async def logs(ws: WebSocket) -> None:
             if current is not history or (
                 current.logs and current.logs[0].id > cursor + 1
             ):
+                start = after if history is None else cursor
+                gap = (stream_id is not None and stream_id != current.stream_id) or (
+                    start is not None
+                    and (
+                        start < 0
+                        or start > current.sequence
+                        or bool(current.logs and current.logs[0].id > start + 1)
+                    )
+                )
+                stream_id = current.stream_id
                 history = current
                 cursor = current.sequence
                 await ws.send_json(
                     {
                         "type": "history",
-                        "items": [e.model_dump(mode="json") for e in current.logs],
+                        "stream_id": stream_id,
+                        "cursor": cursor,
+                        "gap": gap,
+                        "items": [
+                            e.model_dump(mode="json")
+                            for e in current.logs
+                            if gap or start is None or e.id > start
+                        ],
                     }
                 )
             else:

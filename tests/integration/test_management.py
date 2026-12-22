@@ -105,7 +105,10 @@ def test_management(tmp_path):
                     yaml.safe_dump(config), encoding="utf8"
                 )
                 c.post("runtime/start").raise_for_status()
-                assert wait("running", True)["active_chat_model"] == "offline"
+                initial = wait("running", True)
+                assert (
+                    initial["active_chat_model"] == "offline" and initial["runtime_id"]
+                )
                 with connect(
                     f"ws://127.0.0.1:{port}/api/v1/ws/logs",
                     origin=Origin(url),
@@ -117,7 +120,21 @@ def test_management(tmp_path):
                     history = json.loads(logs.recv(timeout=5))
                     assert history["type"] == "history" and history["items"]
                     c.post("runtime/restart").raise_for_status()
-                wait("running", True)
+                restarted = wait("running", True)
+                assert restarted["runtime_id"] != initial["runtime_id"]
+                with connect(
+                    f"ws://127.0.0.1:{port}/api/v1/ws/logs",
+                    origin=Origin(url),
+                    additional_headers={
+                        "Cookie": f"lunia_session={c.cookies['lunia_session']}"
+                    },
+                    proxy=None,
+                ) as logs:
+                    snapshot = json.loads(logs.recv(timeout=5))
+                    assert history["stream_id"] == snapshot["stream_id"]
+                    assert {initial["runtime_id"], restarted["runtime_id"]} <= {
+                        r["runtime_id"] for r in snapshot["items"]
+                    }
                 c.post("runtime/stop").raise_for_status()
                 wait("stopped")
                 c.post("runtime/start").raise_for_status()

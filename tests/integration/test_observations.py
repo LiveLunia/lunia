@@ -84,7 +84,12 @@ def test_auth_boundaries_and_log_disconnect(tmp_path):
         ):
             pass
         with client.websocket_connect(ws_url) as first:
-            assert first.receive_json() == {"type": "history", "items": []}
+            snapshot = first.receive_json()
+            assert (
+                snapshot["type"] == "history"
+                and snapshot["items"] == []
+                and not snapshot["gap"]
+            )
         history = app.state.application.history
         for _ in range(205):
             history.append(
@@ -100,6 +105,13 @@ def test_auth_boundaries_and_log_disconnect(tmp_path):
                     ),
                 }
             )
+        with client.websocket_connect(
+            ws_url + "?after=201&stream_id=" + snapshot["stream_id"]
+        ) as resumed:
+            frame = resumed.receive_json()
+            assert not frame["gap"] and len(frame["items"]) == 4
+        with client.websocket_connect(ws_url + "?after=1") as lost:
+            assert lost.receive_json()["gap"]
         with client.websocket_connect(ws_url) as second:
             replay = second.receive_json()["items"]
             assert len(replay) == 200 and replay[0]["id"] == 6
@@ -107,3 +119,60 @@ def test_auth_boundaries_and_log_disconnect(tmp_path):
             with pytest.raises(WebSocketDisconnect) as error:
                 second.receive_json()
             assert error.value.code == 1008
+
+
+def test_usage_sources_and_eviction():
+    from collections import deque
+
+    from lunia.observations import Observations
+
+    h = Observations()
+    h.requests = deque(maxlen=2)
+    h.runtime_id = "one"
+    tokens = dict(input_tokens=2, output_tokens=5, total_tokens=7)
+
+    def add(step, usage=None, estimate=None):
+        h.append(
+            dict(
+                type="trace",
+                data=dict(
+                    turn_id="t",
+                    request_id=str(step),
+                    step=step,
+                    conversation=None,
+                    started_at="2026-12-22T00:00:00Z",
+                    model="a",
+                    provider="b",
+                    status="complete",
+                    duration_ms=3,
+                    usage=usage,
+                    estimate=estimate,
+                    finish_reason=None,
+                    error=None,
+                    context=None,
+                    output=None,
+                    truncated=False,
+                ),
+            )
+        )
+
+    add(0, None, tokens)
+    add(1, tokens, tokens)
+    assert h.requests[-1].turn_usage.kind == "subtotal"
+    h.append(dict(type="turn_end", turn_id="t", steps=2))
+    assert h.requests[-1].turn_usage.kind == "estimated"
+    assert h.requests[-1].turn_usage.estimated_total_tokens == 14
+    assert h.requests[-1].turn_usage.reported_tokens == 7
+    assert h.requests[0].usage_source == "estimated"
+    h.runtime_id = "two"
+    add(0)
+    assert h.requests[-1].turn_usage.kind == "unknown"
+    assert h.requests[0].turn_usage.kind == "subtotal"
+    assert not h.requests[0].turn_usage.records_complete
+    add(1, tokens)
+    h.append(dict(type="turn_end", turn_id="t", steps=2))
+    assert h.requests[-1].turn_usage.kind == "subtotal"
+    h.runtime_id = "three"
+    add(0, tokens)
+    h.append(dict(type="turn_end", turn_id="t", steps=1))
+    assert h.requests[-1].turn_usage.complete

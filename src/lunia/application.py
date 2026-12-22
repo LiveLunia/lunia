@@ -5,6 +5,7 @@ import json
 import sys
 from time import monotonic
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -22,6 +23,7 @@ class Platform(BaseModel):
 
 
 class RuntimeStatus(BaseModel):
+    runtime_id: str | None = None
     status: Literal["starting", "running", "stopping", "stopped", "failed"] = "stopped"
     actor: ActorInfo | None = None
     platforms: list[Platform] = []
@@ -56,8 +58,11 @@ class Application:
             raise Conflict
         self.forced = False
         self.revision = None
-        self.state = RuntimeStatus(status="starting")
-        self.history = Observations()
+        self.history.runtime_id = uuid4().hex
+        self.state = RuntimeStatus(
+            status="starting", runtime_id=self.history.runtime_id
+        )
+        self.history.lifecycle("角色启动中")
         self.task = asyncio.create_task(self._run())
 
     def stop(self, *, force: bool = False, restart: bool = False) -> None:
@@ -66,6 +71,7 @@ class Application:
         self.restart = restart
         self.forced = force or self.state.status == "stopping"
         self.state.status = "stopping"
+        self.history.lifecycle("角色强制停止中" if self.forced else "角色停止中")
         self._signal()
 
     def _signal(self) -> None:
@@ -103,15 +109,20 @@ class Application:
             assert proc.stdout
             async for line in proc.stdout:
                 frame = json.loads(line)
-                if frame["type"] in ("log", "trace"):
+                if frame["type"] in ("log", "trace", "turn_end"):
                     self.history.append(frame)
                 elif frame["type"] == "error":
                     error = frame["message"]
                 elif frame["type"] == "status" and self.state.status != "stopping":
                     if not self.started:
+                        self.history.lifecycle("角色运行中")
                         self.started = monotonic()
                         self.revision = frame.get("revision")
-                    self.state = RuntimeStatus(status="running", **frame["data"])
+                    self.state = RuntimeStatus(
+                        status="running",
+                        runtime_id=self.history.runtime_id,
+                        **frame["data"],
+                    )
             code = await proc.wait()
             if not self.forced and (code or self.state.status != "stopping"):
                 error = error or f"角色意外退出（{code}）"
@@ -129,8 +140,11 @@ class Application:
             self.started = 0.0
             self.task = None
             self.state = RuntimeStatus(
-                status="failed" if error else "stopped", error=error
+                status="failed" if error else "stopped",
+                error=error,
+                runtime_id=self.history.runtime_id,
             )
+            self.history.lifecycle(error or "角色已停止", "ERROR" if error else "INFO")
             restart, self.restart = self.restart, False
             if restart and not error:
                 self.start()

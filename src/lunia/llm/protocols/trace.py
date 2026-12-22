@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
+from lunia.llm.estimate import estimator, text_units
 from lunia.llm.models import ImagePart, Message, Usage
 from lunia.logging import (
     conversation,
@@ -123,6 +125,9 @@ class RequestLog:
         self.provider = provider
         self.secret = secret
         self.model = model
+        self.model_key = (provider, model)
+        self.raw_input = 0
+        self.output_bytes = 0
         self.size: InputSize | None = None
         self.usage: Usage | None = None
         self.reason: str | None = None
@@ -131,6 +136,8 @@ class RequestLog:
         turn_label = (
             turn.get() or f"turn_id={self.request_id} step=0 continuation=False"
         )
+        step = turn_label.partition("step=")[2].partition(" ")[0]
+        self.step = int(step) if step.isdecimal() else 0
         self.turn_id = turn_label.partition(" ")[0].removeprefix("turn_id=")
         self.label = redact(
             f"request_id={self.request_id} {turn_label} provider={provider} model={model} stream={stream}",
@@ -153,6 +160,19 @@ class RequestLog:
         reasoning_effort: str | None,
     ) -> None:
         self.size = measure_input(payload)
+        extra = sum(
+            len(
+                json.dumps(
+                    {k: v for k, v in m.items() if k in ("tool_calls", "tool_call_id")},
+                    ensure_ascii=False,
+                ).encode()
+            )
+            for m in payload
+            if "tool_calls" in m or "tool_call_id" in m
+        )
+        self.raw_input = estimator.raw(
+            self.size.messages, self.size.text_bytes + extra, self.size.images, tools
+        )
         if self.context:
             options = f"messages={len(payload)} max_tokens={max_tokens} temperature={temperature} reasoning_effort={reasoning_effort}"
             self.request_context = redact(
@@ -172,12 +192,16 @@ class RequestLog:
         )
 
     def delta(self, text: str) -> None:
+        self.output_bytes += len(str(text).encode())
         if self.output:
             self.chunks.append(str(text))
 
     def tool(
         self, index: int, call_id: str | None, name: str | None, arguments: str | None
     ) -> None:
+        self.output_bytes += sum(
+            len(s.encode()) for s in (call_id, name, arguments) if isinstance(s, str)
+        )
         parts = self.calls.setdefault(str(index), [])
         if call_id:
             parts.append(f"{call_id} ")
@@ -223,6 +247,13 @@ class RequestLog:
             )
             self._raw("RESPONSE", result, body)
         usage = self.usage
+        estimate = None
+        if self.raw_input and status == "complete" and usage:
+            estimator.observe(self.model_key, self.raw_input, usage.input_tokens)
+        if self.raw_input and (self.output_bytes or status == "complete"):
+            inp = estimator.adjust(self.model_key, self.raw_input)
+            out = text_units(self.output_bytes)
+            estimate = dict(input_tokens=inp, output_tokens=out, total_tokens=inp + out)
         logger.info(
             "LLM COMPLETE %s response_model=%s %s input_tokens=%s output_tokens=%s total_tokens=%s elapsed=%.3fs input_size=%s",
             self.label,
@@ -237,6 +268,8 @@ class RequestLog:
                 "request_detail": dict(
                     turn_id=self.turn_id,
                     request_id=self.request_id,
+                    step=self.step,
+                    estimate=estimate,
                     conversation=conversation.get(),
                     started_at=self.started_at.isoformat(),
                     model=self.model,
