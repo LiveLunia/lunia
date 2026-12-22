@@ -73,21 +73,22 @@ function jumpTo(id: PromptModuleId) {
     <template #trigger>
       <button
         type="button"
-        aria-label="查看 Token 组成"
+        aria-label="查看本地估算 Token 组成"
+        title="本地字符估算，非模型实际计费用量"
         class="lunia-press inline-flex h-[var(--ctrl-sm)] items-center gap-1.5 rounded-[var(--radius-ctrl)] px-2.5 font-mono text-[length:var(--font-size-ui)] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
       >
-        <span>{{ totalContextTokens.toLocaleString() }} tok</span>
+        <span>~{{ totalContextTokens.toLocaleString() }} tok</span>
       </button>
     </template>
 
     <div class="space-y-3">
       <div class="flex items-baseline justify-between border-b border-[var(--border-subtle)] pb-2.5">
         <div class="flex items-baseline gap-2">
-          <span class="text-[length:var(--font-size-nav-2)] font-semibold text-[var(--text-primary)]">Token 组成</span>
-          <span class="text-[length:var(--font-size-micro)] text-[var(--text-subtle)]">估算</span>
+          <span class="text-[length:var(--font-size-nav-2)] font-semibold text-[var(--text-primary)]">提示词 Token 估算</span>
+          <span class="text-[length:var(--font-size-micro)] text-[var(--text-subtle)]">本地估算 · 非实际计费</span>
         </div>
         <span class="lunia-ink-tactile font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-secondary)]">
-          {{ totalContextTokens.toLocaleString() }} tok
+          ~{{ totalContextTokens.toLocaleString() }} tok
         </span>
       </div>
 
@@ -115,13 +116,13 @@ function jumpTo(id: PromptModuleId) {
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 text-[length:var(--font-size-ui)] font-medium text-[var(--text-primary)]">
                 <span>{{ row.label }}</span>
-                <ArrowUpRight class="h-3.5 w-3.5 text-[var(--text-subtle)] opacity-0 transition-opacity group-hover:opacity-100" />
+                <ArrowUpRight class="h-3.5 w-3.5 text-[var(--text-subtle)] opacity-0 transition-opacity group-hover:opacity-100" :stroke-width="1.8" />
               </div>
               <div class="font-mono text-[length:var(--font-size-micro)] text-[var(--text-muted)]">{{ row.path }}</div>
             </div>
           </div>
           <div class="shrink-0 text-right font-mono text-[length:var(--font-size-sm)] tabular-nums">
-            <div class="text-[var(--text-primary)]">{{ row.tokens.toLocaleString() }} tok</div>
+            <div class="text-[var(--text-primary)]">~{{ row.tokens.toLocaleString() }} tok</div>
             <div class="text-[length:var(--font-size-micro)] text-[var(--text-subtle)]">
               {{ totalContextTokens ? Math.round((row.tokens / totalContextTokens) * 100) : 0 }}%
             </div>
@@ -134,7 +135,7 @@ function jumpTo(id: PromptModuleId) {
         >
           <span>示例会话历史（3 条）</span>
           <span class="lunia-ink-tactile font-mono tabular-nums">
-            {{ Math.max(0, totalContextTokens - totalPromptTokens).toLocaleString() }} tok
+            ~{{ Math.max(0, totalContextTokens - totalPromptTokens).toLocaleString() }} tok
           </span>
         </div>
       </div>

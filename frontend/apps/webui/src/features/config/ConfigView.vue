@@ -4,7 +4,9 @@ import { computed } from 'vue'
 import { LButton, LEmptyState, LTooltip } from '@lunia/ui'
 import LDiffView from '@/components/ui/LDiffView.vue'
 import { isMockMode } from '@/config/runtimeMode'
+import ActorContextSection from '@/features/config/ActorContextSection.vue'
 import ActorSection from '@/features/config/ActorSection.vue'
+import ApplicationSection from '@/features/config/ApplicationSection.vue'
 import HarnessSection from '@/features/config/HarnessSection.vue'
 import LocalYamlFrame from '@/features/config/LocalYamlFrame.vue'
 import ModelsSection from '@/features/config/ModelsSection.vue'
@@ -26,7 +28,9 @@ const sectionMeta: Record<ConfigDomainSection, { title: string; yamlKey: string 
   providers: { title: '服务商', yamlKey: 'llm.providers' },
   models: { title: '模型目录', yamlKey: 'llm.models' },
   actor: { title: '基本与回应', yamlKey: 'actor' },
+  actor_context: { title: '上下文与时间', yamlKey: 'actor.context' },
   napcat: { title: 'QQ · NapCat 连接', yamlKey: 'napcat' },
+  application: { title: '显示与服务', yamlKey: 'application' },
   harness: { title: '框架运行限制', yamlKey: 'harness' },
 }
 
@@ -276,7 +280,9 @@ defineExpose({ focusField })
           <ProvidersSection v-else-if="currentSection === 'providers'" key="form-providers" />
           <ModelsSection v-else-if="currentSection === 'models'" key="form-models" />
           <ActorSection v-else-if="currentSection === 'actor'" key="form-actor" />
+          <ActorContextSection v-else-if="currentSection === 'actor_context'" key="form-actor-context" />
           <NapCatSection v-else-if="currentSection === 'napcat'" key="form-napcat" />
+          <ApplicationSection v-else-if="currentSection === 'application'" key="form-application" />
           <HarnessSection v-else key="form-harness" />
         </Transition>
       </div>

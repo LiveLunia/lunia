@@ -241,11 +241,12 @@ describe('Single-password AuthService, M3 Config projection & PluginService', ()
     const editable = toBackendEditable(boot.config)
 
     // Exact strict schema keys (extra="forbid" on backend)
-    expect(Object.keys(editable).sort()).toEqual(['actor', 'harness', 'llm', 'napcat'])
+    expect(Object.keys(editable).sort()).toEqual(['actor', 'application', 'harness', 'llm', 'napcat'])
     expect(Object.keys(editable.napcat).sort()).toEqual(['account_id', 'adapter_id', 'event_filter', 'url'])
-    expect(Object.keys(editable.actor).sort()).toEqual(['chat_model', 'id', 'name', 'policy', 'response'])
+    expect(Object.keys(editable.actor).sort()).toEqual(['chat_model', 'context', 'id', 'name', 'policy', 'response'])
+    expect(Object.keys(editable.application ?? {}).sort()).toEqual(['display_timezone'])
     expect(Object.keys(editable.llm.providers.deepseek).sort()).toEqual(['base_url', 'enabled'])
-    expect(Number.isInteger(editable.harness.max_turns)).toBe(true)
+    expect(Number.isInteger(editable.harness?.max_turns)).toBe(true)
 
     // Snapshot mapping preserves masked secret previews without raw secret values
     const mapped = fromBackendConfigSnapshot({

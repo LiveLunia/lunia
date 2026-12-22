@@ -103,14 +103,14 @@ describe('ModelsSection stable row identity, IME, and model references', () => {
     const models = mounted.store.draftConfig!.llm.models
     expect(models.length).toBeGreaterThanOrEqual(2)
 
-    // Expand the first row's generation params
+    // Expand the first row's model params (context_window + temperature + max_tokens)
     const toggleButtons = () =>
       Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
-        b.textContent?.includes('生成参数'),
+        b.textContent?.includes('模型参数'),
       )
     toggleButtons()[0].click()
     await nextTick()
-    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(2)
+    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(3)
 
     // Set both rows to identical duplicate alias and then empty alias; only row 1 stays expanded
     const firstModel = models[0]
@@ -120,12 +120,12 @@ describe('ModelsSection stable row identity, IME, and model references', () => {
     await nextTick()
     const rowsAfterDup = Array.from(mounted.host.querySelectorAll<HTMLElement>('[data-model-row-key]'))
     expect(new Set(rowsAfterDup.map((r) => r.dataset.modelRowKey)).size).toBe(rowsAfterDup.length)
-    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(2)
+    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(3)
 
     firstModel.alias = ''
     secondModel.alias = ''
     await nextTick()
-    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(2)
+    expect(mounted.host.querySelectorAll('input[type="number"]').length).toBe(3)
 
     // Reorder rows: expanded state follows the exact object to index 1
     const firstRowKey = rowsAfterDup[0].dataset.modelRowKey
@@ -133,7 +133,7 @@ describe('ModelsSection stable row identity, IME, and model references', () => {
     await nextTick()
     const rowsAfterReverse = Array.from(mounted.host.querySelectorAll<HTMLElement>('[data-model-row-key]'))
     expect(rowsAfterReverse[rowsAfterReverse.length - 1].dataset.modelRowKey).toBe(firstRowKey)
-    expect(rowsAfterReverse[rowsAfterReverse.length - 1].querySelectorAll('input[type="number"]').length).toBe(2)
+    expect(rowsAfterReverse[rowsAfterReverse.length - 1].querySelectorAll('input[type="number"]').length).toBe(3)
     expect(rowsAfterReverse[0].querySelectorAll('input[type="number"]').length).toBe(0)
 
     // Delete only the first (unexpanded) row even though both rows currently have alias === ''
@@ -150,12 +150,14 @@ describe('ModelsSection stable row identity, IME, and model references', () => {
       alias: 'added_model',
       provider: models[0].provider,
       modelId: 'deepseek-reasoner',
+      contextWindow: 65536,
       generation: { temperature: 0.5, max_tokens: 1024, reasoning_effort: null },
     })
     await nextTick()
 
     const editable = toBackendEditable(mounted.store.draftConfig!)
     expect(Object.keys(editable.llm.models.added_model).sort()).toEqual([
+      'context_window',
       'generation',
       'model_id',
       'provider',

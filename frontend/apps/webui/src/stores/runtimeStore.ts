@@ -20,6 +20,7 @@ export const useRuntimeStore = defineStore('lunia-runtime', () => {
   const toast = useToastStore()
 
   const status = ref<EffectiveRuntimeStatus>(isMockMode ? 'running' : 'unavailable')
+  const runtimeId = ref<string | null>(isMockMode ? 'rt-mock-1' : null)
   const actorName = ref<string | null>(isMockMode ? '小鸽子' : null)
   const uptimeSeconds = ref<number>(isMockMode ? 7380 : 0)
   const platforms = ref<BackendRuntimePlatform[]>(
@@ -79,6 +80,7 @@ export const useRuntimeStore = defineStore('lunia-runtime', () => {
     const prevUptime = uptimeSeconds.value
 
     status.value = data.status
+    runtimeId.value = data.runtime_id ?? null
     actorName.value = data.actor?.name ?? null
     uptimeSeconds.value = data.uptime_seconds
     platforms.value = data.platforms
@@ -269,6 +271,7 @@ export const useRuntimeStore = defineStore('lunia-runtime', () => {
 
     if (!system.capabilities.runtime_status) {
       status.value = 'unavailable'
+      runtimeId.value = null
       actorName.value = null
       uptimeSeconds.value = 0
       platforms.value = []
@@ -449,6 +452,7 @@ export const useRuntimeStore = defineStore('lunia-runtime', () => {
     clearPendingAction()
     if (isMockMode) return
     status.value = 'unavailable'
+    runtimeId.value = null
     actorName.value = null
     uptimeSeconds.value = 0
     platforms.value = []
@@ -460,6 +464,7 @@ export const useRuntimeStore = defineStore('lunia-runtime', () => {
 
   return {
     status,
+    runtimeId,
     actorName,
     uptimeSeconds,
     platforms,

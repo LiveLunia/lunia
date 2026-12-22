@@ -93,6 +93,9 @@ function providerMeta(providerId: string) {
 
 function generationSummary(m: ModelAliasConfig): string | null {
   const parts: string[] = []
+  if (m.contextWindow !== undefined && m.contextWindow !== null) {
+    parts.push(`ctx=${m.contextWindow.toLocaleString()}`)
+  }
   if (m.generation.temperature !== null) parts.push(`T=${m.generation.temperature}`)
   if (m.generation.max_tokens !== null) parts.push(`${m.generation.max_tokens} tok`)
   if (m.generation.reasoning_effort) parts.push(`effort=${m.generation.reasoning_effort}`)
@@ -130,7 +133,7 @@ function generationSummary(m: ModelAliasConfig): string | null {
           @click="store.focusProviderInCatalog(m.provider)"
         >
           <span>服务商：{{ m.provider }}</span>
-          <ArrowUpRight class="h-3 w-3" />
+          <ArrowUpRight class="h-3 w-3" :stroke-width="1.8" />
         </button>
       </div>
 
@@ -201,21 +204,44 @@ function generationSummary(m: ModelAliasConfig): string | null {
             class="lunia-press inline-flex h-[var(--ctrl-md)] items-center gap-1 rounded-[var(--radius-ctrl)] px-2.5 text-[length:var(--font-size-ui)] font-normal text-[var(--text-secondary)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
             @click="toggleModelAdvanced(m)"
           >
-            <ChevronDown v-if="isExpanded(m)" class="h-4 w-4" />
-            <ChevronRight v-else class="h-4 w-4" />
-            <span>生成参数</span>
+            <ChevronDown v-if="isExpanded(m)" class="h-4 w-4" :stroke-width="1.8" />
+            <ChevronRight v-else class="h-4 w-4" :stroke-width="1.8" />
+            <span>模型参数</span>
           </button>
 
           <LIconButton label="删除模型别名" tooltip="删除" danger @click="removeModel(m)">
-            <Trash2 class="h-4 w-4" />
+            <Trash2 class="h-4 w-4" :stroke-width="1.8" />
           </LIconButton>
         </div>
       </div>
 
       <div
         v-if="isExpanded(m)"
-        class="mt-4 grid grid-cols-1 gap-4 rounded-[var(--radius-md)] bg-[var(--surface-app)] px-4 py-4 sm:grid-cols-3"
+        class="mt-4 grid grid-cols-1 gap-4 rounded-[var(--radius-md)] bg-[var(--surface-app)] px-4 py-4 sm:grid-cols-2 lg:grid-cols-4"
       >
+        <label class="lunia-field block space-y-1.5">
+          <span class="block text-[length:var(--font-size-ui)] font-normal text-[var(--text-secondary)]">Context Window</span>
+          <LInput
+            :model-value="m.contextWindow ?? ''"
+            type="number"
+            size="md"
+            mono
+            step="4096"
+            min="1"
+            placeholder="可选，如 65536"
+            :data-field-path="`llm.models.${m.alias}.context_window`"
+            :invalid="Boolean(fieldError(`llm.models.${m.alias}.context_window`))"
+            @update:model-value="(v) => (m.contextWindow = v === '' ? null : Math.trunc(Number(v)))"
+          />
+          <p
+            v-if="fieldError(`llm.models.${m.alias}.context_window`)"
+            role="alert"
+            class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
+          >
+            {{ fieldError(`llm.models.${m.alias}.context_window`) }}
+          </p>
+        </label>
+
         <label class="lunia-field block space-y-1.5">
           <span class="block text-[length:var(--font-size-ui)] font-normal text-[var(--text-secondary)]">Temperature</span>
           <LInput

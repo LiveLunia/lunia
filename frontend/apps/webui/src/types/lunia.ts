@@ -1,8 +1,10 @@
 export type {
   ActivityEvent,
+  ActorContextConfig,
   ActorPolicyConfig,
   ActorPolicyMode,
   ActorSubSection,
+  ApplicationConfig,
   AssembledMessage,
   AssembledPromptPreview,
   AssembledPromptSegment,
@@ -28,6 +30,7 @@ export type {
   StudioSection,
   TracePhaseStep,
   TurnTrace,
+  TurnUsageSummary,
   ValidationIssue,
   ValidationResult,
   WorkspaceSection,

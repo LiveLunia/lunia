@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, Maximize2, RefreshCw, X } from 'lucide-vue-next'
+import { AlertCircle, Info, Maximize2, RefreshCw, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { LEmptyState, LIconButton, LSelect, LStatusBadge } from '@lunia/ui'
 import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
@@ -7,9 +7,10 @@ import TimestampChip from '@/components/workspace/TimestampChip.vue'
 import ZoomModal from '@/components/workspace/ZoomModal.vue'
 import { isMockMode } from '@/config/runtimeMode'
 import { highlightXmlite } from '@/lib/syntaxHighlight'
+import { formatIsoInTimezone } from '@/lib/timezone'
 import { formatReadableLlmOutput } from '@/lib/utils'
 import { useSystemStore } from '@/stores/systemStore'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { makeTurnKey, useWorkspaceStore } from '@/stores/workspaceStore'
 
 withDefaults(
   defineProps<{
@@ -26,15 +27,28 @@ const store = useWorkspaceStore()
 const system = useSystemStore()
 const traceReady = computed(() => isMockMode || system.capabilities.turn_trace)
 
+const distinctRuntimeIdsInTurns = computed(() => {
+  const set = new Set<string>()
+  for (const item of store.turnSummaries) {
+    if (item.runtime_id) set.add(item.runtime_id)
+  }
+  return set
+})
+
 const distinctTurnOptions = computed(() => {
   const seen = new Set<string>()
-  const list: Array<{ turnId: string; label: string }> = []
+  const multiRuntime = distinctRuntimeIdsInTurns.value.size > 1
+  const list: Array<{ key: string; turnId: string; runtimeId: string | null; label: string }> = []
   for (const item of store.turnSummaries) {
-    if (seen.has(item.turn_id)) continue
-    seen.add(item.turn_id)
+    const key = makeTurnKey(item.turn_id, item.runtime_id)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const rtPrefix = multiRuntime && item.runtime_id ? `[${item.runtime_id.slice(-6)}] ` : ''
     list.push({
+      key,
       turnId: item.turn_id,
-      label: `${item.turn_id.slice(-6)} · ${item.model} (${item.duration_ms}ms)`,
+      runtimeId: item.runtime_id ?? null,
+      label: `${rtPrefix}${item.turn_id.slice(-6)} · ${item.model} (${item.duration_ms}ms)`,
     })
   }
   return list
@@ -42,9 +56,9 @@ const distinctTurnOptions = computed(() => {
 
 watch(
   () => [traceReady.value, store.selectedTraceId] as const,
-  ([ready, id]) => {
-    if (!isMockMode && ready && id) {
-      void store.loadBackendTurnDetail(id)
+  ([ready, key]) => {
+    if (!isMockMode && ready && key) {
+      void store.loadBackendTurnDetail(key)
     }
   },
   { immediate: true },
@@ -60,6 +74,80 @@ const zoomContent = ref('')
 const zoomMode = ref<'prose' | 'xmlite' | 'json'>('prose')
 
 const trace = computed(() => store.selectedTrace)
+
+const displayStartedAt = computed(() => {
+  const t = trace.value
+  if (!t) return ''
+  if (t.rawStartedAt) {
+    return formatIsoInTimezone(t.rawStartedAt, store.displayTimezone, { includeMs: false })
+  }
+  return t.startedAt
+})
+
+/** Honest four-state turn token summary (never maps null -> 0 or misrepresents partial as full). */
+const usageDisplay = computed(() => {
+  const t = trace.value
+  if (!t) {
+    return { primary: '用量未知', badge: '未知用量', tone: 'neutral' as const, incomplete: false }
+  }
+  const tu = t.turnUsage
+  if (tu) {
+    if (tu.kind === 'reported' && tu.reportedTokens !== null) {
+      return {
+        primary: `实报 ${tu.reportedTokens.toLocaleString()} tok`,
+        badge: tu.complete ? '服务商实报 · 完整' : '服务商实报 · 不完整',
+        tone: tu.complete ? ('accent' as const) : ('warning' as const),
+        incomplete: !tu.complete,
+      }
+    }
+    if (tu.kind === 'subtotal' && tu.reportedTokens !== null) {
+      const estSuffix =
+        tu.estimatedTotalTokens !== null
+          ? ` · 约 ~${tu.estimatedTotalTokens.toLocaleString()} tok`
+          : ''
+      return {
+        primary: `已知小计 ${tu.reportedTokens.toLocaleString()} tok${estSuffix}`,
+        badge: '部分实报 · 不完整',
+        tone: 'warning' as const,
+        incomplete: true,
+      }
+    }
+    if (tu.kind === 'estimated' && tu.estimatedTotalTokens !== null) {
+      return {
+        primary: `~${tu.estimatedTotalTokens.toLocaleString()} tok`,
+        badge: '本地估算',
+        tone: 'neutral' as const,
+        incomplete: true,
+      }
+    }
+    return {
+      primary: '用量未知',
+      badge: '未知用量',
+      tone: 'neutral' as const,
+      incomplete: true,
+    }
+  }
+
+  // Dev Mock Mode trace without backend turn_usage object
+  if (t.usage.totalTokens !== null) {
+    const io =
+      t.usage.inputTokens !== null && t.usage.outputTokens !== null
+        ? `${t.usage.inputTokens.toLocaleString()}→${t.usage.outputTokens.toLocaleString()} · `
+        : ''
+    return {
+      primary: `${io}${t.usage.totalTokens.toLocaleString()} tok`,
+      badge: '服务商实报',
+      tone: 'accent' as const,
+      incomplete: false,
+    }
+  }
+  return {
+    primary: '用量未知',
+    badge: '未知用量',
+    tone: 'neutral' as const,
+    incomplete: true,
+  }
+})
 
 const readableSegments = computed(() => {
   if (!trace.value?.llmOutputRaw) return []
@@ -107,6 +195,11 @@ function tokenClass(kind: string) {
 function formatConversation(conv: string) {
   return conv.replace(/^\[QQ\]/, '')
 }
+
+function formatRequestMsgToken(tokens: number): string {
+  if (tokens < 0) return '用量未知'
+  return `~${tokens.toLocaleString()} tok`
+}
 </script>
 
 <template>
@@ -134,10 +227,10 @@ function formatConversation(conv: string) {
             tone="subtle"
             @click="store.loadBackendTurns()"
           >
-            <RefreshCw class="h-3.5 w-3.5" :class="store.loadingTurns ? 'animate-spin' : ''" />
+            <RefreshCw class="h-3.5 w-3.5" :stroke-width="1.8" :class="store.loadingTurns ? 'animate-spin' : ''" />
           </LIconButton>
 
-          <TimestampChip v-if="trace" :value="trace.startedAt" />
+          <TimestampChip v-if="trace" :value="displayStartedAt" />
 
           <template v-if="trace">
             <LIconButton
@@ -148,7 +241,7 @@ function formatConversation(conv: string) {
               @click="
                 openZoom(
                   activeTab === 'raw' ? '原始响应' : activeTab === 'request' ? '请求快照' : '可读输出',
-                  `${formatConversation(trace.conversation)} · ${trace.responseModel} · ${trace.durationMs}ms · ${trace.usage.totalTokens.toLocaleString()} tok`,
+                  `${formatConversation(trace.conversation)} · ${trace.responseModel} · ${trace.durationMs}ms · ${usageDisplay.primary}`,
                   activeTab === 'raw'
                     ? trace.llmOutputRaw || trace.error?.message || ''
                     : activeTab === 'request'
@@ -158,7 +251,7 @@ function formatConversation(conv: string) {
                 )
               "
             >
-              <Maximize2 class="h-3.5 w-3.5" />
+              <Maximize2 class="h-3.5 w-3.5" :stroke-width="1.8" />
             </LIconButton>
 
             <CopyIconButton
@@ -184,7 +277,7 @@ function formatConversation(conv: string) {
             tone="subtle"
             @click="emit('close')"
           >
-            <X class="h-4 w-4" />
+            <X class="h-4 w-4" :stroke-width="1.8" />
           </LIconButton>
         </div>
       </div>
@@ -194,13 +287,13 @@ function formatConversation(conv: string) {
         class="mt-2"
       >
         <LSelect
-          :model-value="store.selectedTraceId || distinctTurnOptions[0].turnId"
+          :model-value="store.selectedTraceId || distinctTurnOptions[0].key"
           size="sm"
           mono
           aria-label="选择调用轮次"
           @update:model-value="(val) => store.jumpToTurnById(String(val))"
         >
-          <option v-for="opt in distinctTurnOptions" :key="opt.turnId" :value="opt.turnId">
+          <option v-for="opt in distinctTurnOptions" :key="opt.key" :value="opt.key">
             {{ opt.label }}
           </option>
         </LSelect>
@@ -264,23 +357,47 @@ function formatConversation(conv: string) {
         class="border-b border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-3.5 text-[length:var(--font-size-ui)] text-[var(--status-danger)]"
       >
         <div class="flex items-center gap-2 font-semibold">
-          <AlertCircle class="h-4 w-4 shrink-0" />
+          <AlertCircle class="h-4 w-4 shrink-0" :stroke-width="1.8" />
           <span>{{ trace.error.type }} · {{ trace.error.code }}</span>
         </div>
         <p class="mt-1.5 font-mono text-[length:var(--font-size-sm)] leading-relaxed">{{ trace.error.message }}</p>
         <p class="mt-1.5 text-[length:var(--font-size-sm)] opacity-90">{{ trace.error.hint }}</p>
       </div>
 
-      <div v-if="activeTab === 'readable'" class="divide-y divide-[var(--border-default)]">
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-panel)]/70 px-4 py-2 text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
-        >
-          <span class="lunia-ink-tactile font-mono">{{ trace.turnId }}</span>
-          <span class="lunia-ink-tactile font-mono tabular-nums">
-            TTFT {{ trace.ttftMs }}ms · {{ trace.usage.inputTokens.toLocaleString() }}→{{ trace.usage.outputTokens.toLocaleString() }} tok
+      <!-- Evicted earlier records warning -->
+      <div
+        v-if="trace.turnUsage && !trace.turnUsage.recordsComplete"
+        role="status"
+        data-turn-records-incomplete="true"
+        class="flex items-start gap-2 border-b border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-4 py-2 text-[length:var(--font-size-micro)] text-[var(--status-warning)]"
+      >
+        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0" :stroke-width="1.8" />
+        <span>该轮次较早的请求记录已超出保留窗口，以下统计仅覆盖当前保留的步骤。</span>
+      </div>
+
+      <!-- Honest Token Usage Summary Strip -->
+      <div
+        data-turn-usage-kind="true"
+        :data-usage-kind="trace.turnUsage?.kind ?? 'mock'"
+        class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--surface-panel)]/70 px-4 py-2 text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
+      >
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span class="lunia-ink-tactile truncate font-mono">{{ trace.turnId }}</span>
+          <span v-if="trace.runtimeId" class="shrink-0 font-mono text-[var(--text-subtle)]">
+            · {{ trace.runtimeId.slice(-6) }}
           </span>
         </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="lunia-ink-tactile font-mono tabular-nums text-[var(--text-secondary)]">
+            {{ usageDisplay.primary }}
+          </span>
+          <LStatusBadge :tone="usageDisplay.tone" size="xs">
+            {{ usageDisplay.badge }}
+          </LStatusBadge>
+        </div>
+      </div>
 
+      <div v-if="activeTab === 'readable'" class="divide-y divide-[var(--border-default)]">
         <LEmptyState v-if="readableSegments.length === 0" title="本轮无可读输出" />
 
         <template v-for="(seg, idx) in readableSegments" :key="idx">
@@ -342,7 +459,7 @@ function formatConversation(conv: string) {
               </span>
             </div>
             <span class="lunia-ink-tactile font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
-              {{ msg.estimatedTokens.toLocaleString() }} tok
+              {{ formatRequestMsgToken(msg.estimatedTokens) }}
             </span>
           </div>
           <pre class="mt-2 m-0 whitespace-pre-wrap break-words font-sans text-[length:var(--font-size-ui)] leading-[var(--leading-body)] text-[var(--text-secondary)]">{{ msg.content }}</pre>

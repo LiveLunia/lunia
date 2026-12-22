@@ -198,14 +198,17 @@ function onJumpConfigIssue(issue: ValidationIssue) {
   if (issue.section === 'actor') {
     store.selectActorProfile()
     if (section.value !== 'actor') void router.push('/actor')
+  } else if (issue.section === 'actor_context') {
+    store.selectActorContext()
+    if (section.value !== 'actor') void router.push('/actor')
   } else if (issue.section === 'providers' || issue.section === 'models') {
     store.selectModelsTab(issue.section)
     if (section.value !== 'models') void router.push('/models')
   } else if (issue.section === 'napcat') {
     store.selectPlatformTab('napcat')
     if (section.value !== 'platforms') void router.push('/platforms')
-  } else if (issue.section === 'harness') {
-    store.selectSettingsTab('limits')
+  } else if (issue.section === 'application') {
+    store.selectSettingsTab('application')
     if (section.value !== 'settings') void router.push('/settings')
   }
   store.configDiffOpen = false
@@ -624,6 +627,11 @@ onBeforeUnmount(() => {
           @toggle-inspector="inspectorOpen = !inspectorOpen"
         />
         <ConfigView
+          v-else-if="section === 'actor' && store.activeActorMode === 'context'"
+          ref="configViewRef"
+          section-override="actor_context"
+        />
+        <ConfigView
           v-else-if="section === 'actor'"
           ref="configViewRef"
           section-override="actor"
@@ -640,9 +648,9 @@ onBeforeUnmount(() => {
         />
         <LogStreamView v-else-if="section === 'runtime'" @locate-turn="onLocateTurn" />
         <ConfigView
-          v-else-if="section === 'settings' && store.activeSettingsTab === 'limits'"
+          v-else-if="section === 'settings' && store.activeSettingsTab === 'application'"
           ref="configViewRef"
-          section-override="harness"
+          section-override="application"
         />
         <SettingsView v-else-if="section === 'settings'" />
         <PluginsView v-else-if="section === 'plugins' && isMockMode" @open-detail="inspectorOpen = true" />

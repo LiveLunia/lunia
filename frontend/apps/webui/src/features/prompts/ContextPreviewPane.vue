@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpRight, ChevronDown, ChevronRight, Hash, Maximize2, X } from 'lucide-vue-next'
+import { ArrowUpRight, ChevronDown, ChevronRight, Maximize2, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { LEmptyState, LIconButton, LStatusBadge, LTooltip } from '@lunia/ui'
 import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
@@ -167,14 +167,14 @@ function clickSource(source: string) {
 
 function openZoomMessage(msg: AssembledMessage) {
   zoomTitle.value = `${roleLabel(msg.role)} · ${msg.positionTag}`
-  zoomMeta.value = `${msg.sources.join(' · ')} · ${msg.estimatedTokens.toLocaleString()}\u00A0tok`
+  zoomMeta.value = `${msg.sources.join(' · ')} · 约 ~${msg.estimatedTokens.toLocaleString()}\u00A0tok（本地估算）`
   zoomContent.value = msg.content
   zoomOpen.value = true
 }
 
 function openZoomSegment(seg: AssembledPromptSegment) {
   zoomTitle.value = `${seg.source} · ${seg.label}`
-  zoomMeta.value = `${seg.filePath ? `${seg.filePath} · ` : ''}${seg.estimatedTokens.toLocaleString()}\u00A0tok`
+  zoomMeta.value = `${seg.filePath ? `${seg.filePath} · ` : ''}约 ~${seg.estimatedTokens.toLocaleString()}\u00A0tok（本地估算）`
   zoomContent.value = seg.content
   zoomOpen.value = true
 }
@@ -199,8 +199,11 @@ function roleTone(role: AssembledMessage['role']) {
         <span class="lunia-title lunia-heading-tactile shrink-0 text-[length:var(--font-size-nav-2)] text-[var(--text-primary)]">
           上下文预览
         </span>
-        <span class="lunia-ink-tactile truncate font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]">
-          {{ store.assembledPreview.messages.length }} 段 · {{ store.assembledPreview.totalTokens.toLocaleString() }} tok
+        <span
+          class="lunia-ink-tactile truncate font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]"
+          title="本地字符估算，不等同于模型服务商实际计费用量"
+        >
+          {{ store.assembledPreview.messages.length }} 段 · ~{{ store.assembledPreview.totalTokens.toLocaleString() }} tok（估算）
         </span>
       </div>
 
@@ -246,7 +249,7 @@ function roleTone(role: AssembledMessage['role']) {
           tone="subtle"
           @click="emit('close')"
         >
-          <X class="h-4 w-4" />
+          <X class="h-4 w-4" :stroke-width="1.8" />
         </LIconButton>
       </div>
     </div>
@@ -285,8 +288,11 @@ function roleTone(role: AssembledMessage['role']) {
               >
                 {{ allSegmentsExpanded ? '收起其他' : '全部展开' }}
               </button>
-              <span class="lunia-ink-tactile shrink-0 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
-                {{ msg.estimatedTokens.toLocaleString() }} tok
+              <span
+                class="lunia-ink-tactile shrink-0 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]"
+                title="本地字符估算"
+              >
+                ~{{ msg.estimatedTokens.toLocaleString() }} tok
               </span>
             </div>
           </div>
@@ -315,10 +321,12 @@ function roleTone(role: AssembledMessage['role']) {
                   <ChevronDown
                     v-if="isSegmentExpanded(seg)"
                     class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                    :stroke-width="1.8"
                   />
                   <ChevronRight
                     v-else
                     class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                    :stroke-width="1.8"
                   />
                   <span
                     class="shrink-0 rounded-[var(--radius-xs)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)] font-medium"
@@ -345,8 +353,11 @@ function roleTone(role: AssembledMessage['role']) {
                 </button>
 
                 <div class="flex shrink-0 items-center gap-0.5">
-                  <span class="pr-1 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
-                    {{ seg.estimatedTokens.toLocaleString() }} tok
+                  <span
+                    class="pr-1 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]"
+                    title="本地字符估算"
+                  >
+                    ~{{ seg.estimatedTokens.toLocaleString() }} tok
                   </span>
                   <LIconButton
                     v-if="seg.promptId"
@@ -356,7 +367,7 @@ function roleTone(role: AssembledMessage['role']) {
                     tone="subtle"
                     @click="locateSegment(seg, 1)"
                   >
-                    <ArrowUpRight class="h-3.5 w-3.5" />
+                    <ArrowUpRight class="h-3.5 w-3.5" :stroke-width="1.8" />
                   </LIconButton>
                   <LIconButton
                     :label="`放大查看 ${seg.source}`"
@@ -365,7 +376,7 @@ function roleTone(role: AssembledMessage['role']) {
                     tone="subtle"
                     @click="openZoomSegment(seg)"
                   >
-                    <Maximize2 class="h-3 w-3" />
+                    <Maximize2 class="h-3.5 w-3.5" :stroke-width="1.8" />
                   </LIconButton>
                   <CopyIconButton :text="seg.content" :tooltip="`复制 ${seg.source}`" :toast-title="`已复制 ${seg.source}`" size="sm" />
                 </div>
@@ -383,10 +394,9 @@ function roleTone(role: AssembledMessage['role']) {
                     :key="`${seg.id}-ch-${h.line}`"
                     type="button"
                     :title="`跳转至第 ${h.line} 行`"
-                    class="lunia-press inline-flex max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] bg-[var(--surface-app)] px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--text-secondary)] hover:bg-[var(--accent-wash)] hover:text-[var(--accent-primary)]"
+                    class="lunia-press inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--surface-app)] px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--text-secondary)] hover:bg-[var(--accent-wash)] hover:text-[var(--accent-primary)]"
                     @click="locateSegment(seg, h.line)"
                   >
-                    <Hash class="h-2.5 w-2.5 shrink-0 opacity-65" />
                     <span class="truncate">{{ h.text }}</span>
                   </button>
                 </div>
@@ -403,10 +413,9 @@ function roleTone(role: AssembledMessage['role']) {
                     :key="`${seg.id}-eh-${h.line}`"
                     type="button"
                     :title="`定位到第 ${h.line} 行`"
-                    class="lunia-press inline-flex max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-wash)]/70 px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash)]"
+                    class="lunia-press inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-wash)]/70 px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash)]"
                     @click="locateSegment(seg, h.line)"
                   >
-                    <Hash class="h-2.5 w-2.5 shrink-0 opacity-75" />
                     <span class="truncate">{{ h.text }}</span>
                     <span class="font-mono text-[10px] opacity-65">L{{ h.line }}</span>
                   </button>
@@ -444,7 +453,7 @@ function roleTone(role: AssembledMessage['role']) {
                     @click.stop="clickSource(src)"
                   >
                     <span>{{ src }}</span>
-                    <ArrowUpRight v-if="resolveSourceMeta(src).promptId" class="h-3 w-3 opacity-75" />
+                    <ArrowUpRight v-if="resolveSourceMeta(src).promptId" class="h-3 w-3 opacity-75" :stroke-width="1.8" />
                   </button>
                 </LTooltip>
               </template>
@@ -464,8 +473,8 @@ function roleTone(role: AssembledMessage['role']) {
                 class="lunia-press inline-flex h-[26px] items-center gap-1 rounded-[var(--radius-xs)] px-2 text-[length:var(--font-size-sm)] text-[var(--text-muted)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
                 @click.stop="toggleExpandMsg(msg.index)"
               >
-                <ChevronDown v-if="expandedMsgSet.has(msg.index)" class="h-3.5 w-3.5" />
-                <ChevronRight v-else class="h-3.5 w-3.5" />
+                <ChevronDown v-if="expandedMsgSet.has(msg.index)" class="h-3.5 w-3.5" :stroke-width="1.8" />
+                <ChevronRight v-else class="h-3.5 w-3.5" :stroke-width="1.8" />
                 <span>{{ expandedMsgSet.has(msg.index) ? '收起' : '展开' }}</span>
               </button>
 
@@ -477,7 +486,7 @@ function roleTone(role: AssembledMessage['role']) {
                   tone="subtle"
                   @click.stop="openZoomMessage(msg)"
                 >
-                  <Maximize2 class="h-3.5 w-3.5" />
+                  <Maximize2 class="h-3.5 w-3.5" :stroke-width="1.8" />
                 </LIconButton>
                 <CopyIconButton :text="msg.content" tooltip="复制本段内容" toast-title="已复制上下文片段" size="sm" />
               </div>

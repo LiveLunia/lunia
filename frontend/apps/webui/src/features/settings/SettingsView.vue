@@ -2,7 +2,7 @@
 import { AlertCircle, Eye, EyeOff, KeyRound, LogOut } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { LButton, LHelpPopover, LInput, LStatusBadge } from '@lunia/ui'
+import { LButton, LHelpPopover, LInput } from '@lunia/ui'
 import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
 import { isMockMode } from '@/config/runtimeMode'
 import { useAuthStore } from '@/stores/authStore'
@@ -42,24 +42,10 @@ function wipePasswordInputs() {
 
 const canChangePassword = computed(() => isMockMode || (system.isConnected && system.capabilities.auth))
 
-const pageMeta = computed(() =>
-  workspace.activeSettingsTab === 'application'
-    ? { title: '服务状态', tag: isMockMode ? '开发模拟模式' : 'Application · 同源管理服务' }
-    : { title: '安全与认证', tag: isMockMode ? '开发模拟模式' : '单管理员会话' },
-)
-
-const capabilityRows = computed(() => [
-  { key: 'auth', label: '管理认证与会话', ready: system.capabilities.auth },
-  { key: 'runtime_status', label: '角色运行状态', ready: system.capabilities.runtime_status },
-  { key: 'runtime_control', label: '角色启停与重启控制', ready: system.capabilities.runtime_control },
-  { key: 'config_read', label: '配置读取与校验', ready: system.capabilities.config_read },
-  { key: 'config_write', label: '配置原子保存', ready: system.capabilities.config_write },
-  { key: 'secrets', label: '本机密钥管理', ready: system.capabilities.secrets },
-  { key: 'provider_test', label: '服务商连通探测', ready: system.capabilities.provider_test },
-  { key: 'prompts', label: '四文件提示词读写', ready: system.capabilities.prompts },
-  { key: 'logs', label: '实时运行日志流', ready: system.capabilities.logs },
-  { key: 'turn_trace', label: '调用轮次追踪', ready: system.capabilities.turn_trace },
-])
+const pageMeta = computed(() => ({
+  title: '安全与认证',
+  tag: isMockMode ? '开发模拟模式' : '单管理员会话',
+}))
 
 async function onChangePassword() {
   clearErrors()
@@ -123,11 +109,7 @@ async function onLogout() {
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-8 py-6">
-      <!-- Tab: Security & Authentication -->
-      <div
-        v-if="workspace.activeSettingsTab !== 'application'"
-        class="max-w-[600px] divide-y divide-[var(--border-subtle)]"
-      >
+      <div class="max-w-[600px] divide-y divide-[var(--border-subtle)]">
         <section class="pb-7">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -279,46 +261,9 @@ async function onLogout() {
             </div>
 
             <LButton variant="secondary" size="sm" @click="onLogout">
-              <LogOut class="h-3.5 w-3.5" />
+              <LogOut class="h-3.5 w-3.5" :stroke-width="1.8" />
               <span>退出登录</span>
             </LButton>
-          </div>
-        </section>
-      </div>
-
-      <!-- Tab: Application Service Status & Capabilities -->
-      <div v-else class="max-w-[600px] space-y-6">
-        <section>
-          <div class="flex items-center gap-1.5">
-            <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
-              管理服务与接口能力
-            </h2>
-            <LHelpPopover label="查看 Application 常规配置说明" title="Application 管理服务" side="bottom" align="start">
-              <p>管理服务的监听端口、工作空间路径等启动参数目前通过 CLI（如 <code class="font-mono text-[var(--text-primary)]">--home</code>、<code class="font-mono text-[var(--text-primary)]">--port</code>）与本机 <code class="font-mono text-[var(--text-primary)]">data/web/server.toml</code> 控制。</p>
-              <p class="text-[var(--text-muted)]">当前后端仅提供只读健康检查与能力探测接口，待开放可写常规配置契约后将同步接入。</p>
-            </LHelpPopover>
-          </div>
-          <p class="mt-1.5 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-            <span v-if="system.managementStatus === 'connected'">
-              已连接管理服务<span v-if="system.lastCheckedAt"> · 最近探测 {{ system.lastCheckedAt }}</span>
-            </span>
-            <span v-else-if="system.managementStatus === 'checking'">正在探测管理服务…</span>
-            <span v-else class="text-[var(--status-danger)]">
-              {{ system.managementError || '管理服务离线' }}
-            </span>
-          </p>
-
-          <div class="mt-4 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-            <div
-              v-for="item in capabilityRows"
-              :key="item.key"
-              class="flex items-center justify-between gap-3 py-2.5 text-[length:var(--font-size-ui)]"
-            >
-              <span class="text-[var(--text-secondary)]">{{ item.label }}</span>
-              <LStatusBadge :tone="item.ready ? 'accent' : 'neutral'" size="xs">
-                {{ item.ready ? '已就绪' : '待开放' }}
-              </LStatusBadge>
-            </div>
           </div>
         </section>
       </div>

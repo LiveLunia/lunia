@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertTriangle, ArrowUpRight, Eye, EyeOff } from 'lucide-vue-next'
+import { ArrowUpRight, Eye, EyeOff } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { LButton, LHelpPopover, LInput, LSelect, LStatusBadge } from '@lunia/ui'
@@ -109,38 +109,33 @@ const connectionBadge = computed(() => {
 })
 
 const isLegacyUnfiltered = computed(
-  () => store.draftConfig?.napcat.eventFilter === null,
+  () => store.legacyFilter && store.draftConfig?.napcat.eventFilter === null,
 )
 
 function getFilterMode(kind: 'groups' | 'private'): FilterMode {
   return uiFilterMode.value[kind]
 }
 
-function enableEventFilter() {
-  if (!store.draftConfig) return
-  // Explicitly preserve unrestricted reception (`null`) until user chooses allowlist or block_all
-  uiFilterMode.value = { groups: 'all', private: 'all' }
-  store.draftConfig.napcat.eventFilter = {
-    groups: null,
-    private: null,
-  }
-}
-
-function clearEventFilterToLegacy() {
-  if (!store.draftConfig) return
-  uiFilterMode.value = { groups: 'all', private: 'all' }
-  store.draftConfig.napcat.eventFilter = null
-}
-
 function setFilterMode(kind: 'groups' | 'private', mode: FilterMode) {
   if (!store.draftConfig) return
   uiFilterMode.value[kind] = mode
+  const otherKind = kind === 'groups' ? 'private' : 'groups'
+  if (mode === 'all') {
+    if (store.draftConfig.napcat.eventFilter === null) return
+    store.draftConfig.napcat.eventFilter[kind] = null
+    if (
+      store.legacyFilter &&
+      uiFilterMode.value[otherKind] === 'all' &&
+      store.draftConfig.napcat.eventFilter[otherKind] === null
+    ) {
+      store.draftConfig.napcat.eventFilter = null
+    }
+    return
+  }
   if (store.draftConfig.napcat.eventFilter === null) {
     store.draftConfig.napcat.eventFilter = { groups: null, private: null }
   }
-  if (mode === 'all') {
-    store.draftConfig.napcat.eventFilter[kind] = null
-  } else if (mode === 'block_all') {
+  if (mode === 'block_all') {
     store.draftConfig.napcat.eventFilter[kind] = []
   } else {
     const prev = store.draftConfig.napcat.eventFilter[kind]
@@ -371,7 +366,7 @@ function goToActorResponseRules() {
       </div>
     </div>
 
-    <!-- Real DEC-006 Platform-Level Admission Filter (napcat.event_filter) -->
+    <!-- Real DEC-006 / DEC-014 Platform-Level Admission Filter (napcat.event_filter) -->
     <div class="space-y-4 border-t border-[var(--border-subtle)] pt-6">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="inline-flex items-center gap-1.5">
@@ -379,8 +374,8 @@ function goToActorResponseRules() {
             平台级消息过滤
           </h2>
           <LHelpPopover label="查看平台级过滤说明" title="平台级消息过滤（napcat.event_filter）" side="top" align="start">
-            <p>由 NapCat 适配器在事件进入总线前执行，决定哪些 QQ 群聊和私聊消息允许被接收并入库（对所有订阅者生效）。</p>
-            <p class="text-[var(--text-muted)]">「不限」对应 <code class="font-mono text-[var(--text-secondary)]">null</code>，「拒收全部」对应空数组 <code class="font-mono text-[var(--text-secondary)]">[]</code>；角色是否回复仍由「角色 → 基本与回应」中的策略控制。</p>
+            <p>由 NapCat 适配器在事件进入总线前执行，决定哪些 QQ 群聊与私聊消息允许被接收并入库。</p>
+            <p class="text-[var(--text-muted)]">新连接默认「不限」（<code class="font-mono text-[var(--text-secondary)]">null</code>），可按需切换为「仅接收指定名单」或「拒收全部」（<code class="font-mono text-[var(--text-secondary)]">[]</code>）；角色是否旁听或回复仍在「角色 → 基本与回应」中控制。</p>
           </LHelpPopover>
         </div>
 
@@ -390,177 +385,151 @@ function goToActorResponseRules() {
           @click="goToActorResponseRules"
         >
           <span>角色感知与回应规则</span>
-          <ArrowUpRight class="h-3.5 w-3.5" />
+          <ArrowUpRight class="h-3.5 w-3.5" :stroke-width="1.8" />
         </button>
       </div>
 
-      <!-- Legacy unfiltered explicit warning (DEC-006 / legacy_filter) -->
-      <div
+      <!-- Quiet legacy compatibility note (DEC-014: no authorization gate, default unrestricted) -->
+      <p
         v-if="isLegacyUnfiltered"
-        role="status"
-        data-legacy-filter-warning="true"
-        class="space-y-3 rounded-[var(--radius-md)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-4 py-3.5 text-[length:var(--font-size-sm)] text-[var(--status-warning)]"
+        data-legacy-filter-note="true"
+        class="text-[length:var(--font-size-sm)] text-[var(--text-muted)]"
       >
-        <div class="flex items-start gap-2">
-          <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
-          <div class="space-y-1">
-            <p class="font-medium">当前平台连接未设置收取过滤，将接收全部 QQ 群聊与私聊消息。</p>
-            <p class="opacity-90">
-              旧版私聊白名单仅控制角色是否回复，不阻止非目标群消息与媒体入库。未明确配置前不会自动改写为空名单。
+        当前沿用默认「不限」接收全部群聊与私聊；原私聊白名单仅控制角色回应，按需在下方收紧收取范围即可。
+      </p>
+
+      <!-- Always-visible Platform EventFilter Editor -->
+      <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <!-- Group Admission -->
+        <div class="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-app)] p-4">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[length:var(--font-size-body)] font-medium text-[var(--text-primary)]">群聊收取范围</span>
+            <span class="font-mono text-[length:var(--font-size-micro)] text-[var(--text-muted)]">event_filter.groups</span>
+          </div>
+
+          <LSelect
+            :model-value="getFilterMode('groups')"
+            size="md"
+            aria-label="群聊收取模式"
+            @update:model-value="(val) => setFilterMode('groups', val as FilterMode)"
+          >
+            <option value="all">不限（接收全部群聊）</option>
+            <option value="allowlist">仅接收指定群号</option>
+            <option value="block_all">拒收全部群聊</option>
+          </LSelect>
+
+          <div v-if="getFilterMode('groups') === 'allowlist'" class="space-y-2 pt-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                v-for="gid in store.draftConfig.napcat.eventFilter?.groups ?? []"
+                :key="gid"
+                class="lunia-chip-tactile inline-flex items-center gap-1.5 rounded-[var(--radius-tag)] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[length:var(--font-size-sm)] text-[var(--text-primary)]"
+              >
+                <span>{{ gid }}</span>
+                <button
+                  type="button"
+                  :aria-label="`移除群号 ${gid}`"
+                  class="text-[var(--text-subtle)] hover:text-[var(--status-danger)]"
+                  @click="removeFilterId('groups', gid)"
+                >
+                  ×
+                </button>
+              </span>
+              <span
+                v-if="(store.draftConfig.napcat.eventFilter?.groups ?? []).length === 0"
+                class="text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
+              >
+                尚未添加群号（保存时为空列表将拒收全部群聊）
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <LInput
+                v-model="groupIdInput"
+                size="md"
+                mono
+                placeholder="输入群号回车"
+                data-field-path="napcat.event_filter.groups"
+                :invalid="Boolean(groupInputError || fieldError('napcat.event_filter.groups'))"
+                @input="groupInputError = null"
+                @keydown.enter.prevent="addFilterId('groups')"
+              />
+              <LButton variant="ghost" size="sm" @click="addFilterId('groups')">添加</LButton>
+            </div>
+            <p
+              v-if="groupInputError || fieldError('napcat.event_filter.groups')"
+              role="alert"
+              class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
+            >
+              {{ groupInputError || fieldError('napcat.event_filter.groups') }}
             </p>
           </div>
         </div>
-        <div>
-          <LButton variant="secondary" size="sm" @click="enableEventFilter">
-            配置平台收取范围
-          </LButton>
-        </div>
-      </div>
 
-      <!-- Explicit Platform EventFilter Editor -->
-      <div v-else class="space-y-5">
-        <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
-          <!-- Group Admission -->
-          <div class="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-app)] p-4">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[length:var(--font-size-body)] font-medium text-[var(--text-primary)]">群聊收取范围</span>
-              <span class="font-mono text-[length:var(--font-size-micro)] text-[var(--text-muted)]">event_filter.groups</span>
-            </div>
-
-            <LSelect
-              :model-value="getFilterMode('groups')"
-              size="md"
-              aria-label="群聊收取模式"
-              @update:model-value="(val) => setFilterMode('groups', val as FilterMode)"
-            >
-              <option value="all">不限（接收全部群聊）</option>
-              <option value="allowlist">仅接收指定群号</option>
-              <option value="block_all">拒收全部群聊</option>
-            </LSelect>
-
-            <div v-if="getFilterMode('groups') === 'allowlist'" class="space-y-2 pt-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span
-                  v-for="gid in store.draftConfig.napcat.eventFilter?.groups ?? []"
-                  :key="gid"
-                  class="lunia-chip-tactile inline-flex items-center gap-1.5 rounded-[var(--radius-tag)] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[length:var(--font-size-sm)] text-[var(--text-primary)]"
-                >
-                  <span>{{ gid }}</span>
-                  <button
-                    type="button"
-                    :aria-label="`移除群号 ${gid}`"
-                    class="text-[var(--text-subtle)] hover:text-[var(--status-danger)]"
-                    @click="removeFilterId('groups', gid)"
-                  >
-                    ×
-                  </button>
-                </span>
-                <span
-                  v-if="(store.draftConfig.napcat.eventFilter?.groups ?? []).length === 0"
-                  class="text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
-                >
-                  尚未添加群号（保存时为空列表将拒收全部群聊）
-                </span>
-              </div>
-
-              <div class="flex items-center gap-1.5">
-                <LInput
-                  v-model="groupIdInput"
-                  size="md"
-                  mono
-                  placeholder="输入群号回车"
-                  data-field-path="napcat.event_filter.groups"
-                  :invalid="Boolean(groupInputError || fieldError('napcat.event_filter.groups'))"
-                  @input="groupInputError = null"
-                  @keydown.enter.prevent="addFilterId('groups')"
-                />
-                <LButton variant="ghost" size="sm" @click="addFilterId('groups')">添加</LButton>
-              </div>
-              <p
-                v-if="groupInputError || fieldError('napcat.event_filter.groups')"
-                role="alert"
-                class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
-              >
-                {{ groupInputError || fieldError('napcat.event_filter.groups') }}
-              </p>
-            </div>
+        <!-- Private Admission -->
+        <div class="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-app)] p-4">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[length:var(--font-size-body)] font-medium text-[var(--text-primary)]">私聊收取范围</span>
+            <span class="font-mono text-[length:var(--font-size-micro)] text-[var(--text-muted)]">event_filter.private</span>
           </div>
 
-          <!-- Private Admission -->
-          <div class="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-app)] p-4">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[length:var(--font-size-body)] font-medium text-[var(--text-primary)]">私聊收取范围</span>
-              <span class="font-mono text-[length:var(--font-size-micro)] text-[var(--text-muted)]">event_filter.private</span>
-            </div>
-
-            <LSelect
-              :model-value="getFilterMode('private')"
-              size="md"
-              aria-label="私聊收取模式"
-              @update:model-value="(val) => setFilterMode('private', val as FilterMode)"
-            >
-              <option value="all">不限（接收全部私聊）</option>
-              <option value="allowlist">仅接收指定 QQ 号</option>
-              <option value="block_all">拒收全部私聊</option>
-            </LSelect>
-
-            <div v-if="getFilterMode('private') === 'allowlist'" class="space-y-2 pt-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span
-                  v-for="uid in store.draftConfig.napcat.eventFilter?.private ?? []"
-                  :key="uid"
-                  class="lunia-chip-tactile inline-flex items-center gap-1.5 rounded-[var(--radius-tag)] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[length:var(--font-size-sm)] text-[var(--text-primary)]"
-                >
-                  <span>{{ uid }}</span>
-                  <button
-                    type="button"
-                    :aria-label="`移除私聊 QQ ${uid}`"
-                    class="text-[var(--text-subtle)] hover:text-[var(--status-danger)]"
-                    @click="removeFilterId('private', uid)"
-                  >
-                    ×
-                  </button>
-                </span>
-                <span
-                  v-if="(store.draftConfig.napcat.eventFilter?.private ?? []).length === 0"
-                  class="text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
-                >
-                  尚未添加 QQ 号（保存时为空列表将拒收全部私聊）
-                </span>
-              </div>
-
-              <div class="flex items-center gap-1.5">
-                <LInput
-                  v-model="privateIdInput"
-                  size="md"
-                  mono
-                  placeholder="输入 QQ 号回车"
-                  data-field-path="napcat.event_filter.private"
-                  :invalid="Boolean(privateInputError || fieldError('napcat.event_filter.private'))"
-                  @input="privateInputError = null"
-                  @keydown.enter.prevent="addFilterId('private')"
-                />
-                <LButton variant="ghost" size="sm" @click="addFilterId('private')">添加</LButton>
-              </div>
-              <p
-                v-if="privateInputError || fieldError('napcat.event_filter.private')"
-                role="alert"
-                class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
-              >
-                {{ privateInputError || fieldError('napcat.event_filter.private') }}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div class="flex justify-end">
-          <button
-            type="button"
-            class="text-[length:var(--font-size-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
-            @click="clearEventFilterToLegacy"
+          <LSelect
+            :model-value="getFilterMode('private')"
+            size="md"
+            aria-label="私聊收取模式"
+            @update:model-value="(val) => setFilterMode('private', val as FilterMode)"
           >
-            暂不配置平台过滤（恢复未限制接收）
-          </button>
+            <option value="all">不限（接收全部私聊）</option>
+            <option value="allowlist">仅接收指定 QQ 号</option>
+            <option value="block_all">拒收全部私聊</option>
+          </LSelect>
+
+          <div v-if="getFilterMode('private') === 'allowlist'" class="space-y-2 pt-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                v-for="uid in store.draftConfig.napcat.eventFilter?.private ?? []"
+                :key="uid"
+                class="lunia-chip-tactile inline-flex items-center gap-1.5 rounded-[var(--radius-tag)] border border-[var(--border-default)] bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[length:var(--font-size-sm)] text-[var(--text-primary)]"
+              >
+                <span>{{ uid }}</span>
+                <button
+                  type="button"
+                  :aria-label="`移除私聊 QQ ${uid}`"
+                  class="text-[var(--text-subtle)] hover:text-[var(--status-danger)]"
+                  @click="removeFilterId('private', uid)"
+                >
+                  ×
+                </button>
+              </span>
+              <span
+                v-if="(store.draftConfig.napcat.eventFilter?.private ?? []).length === 0"
+                class="text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
+              >
+                尚未添加 QQ 号（保存时为空列表将拒收全部私聊）
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <LInput
+                v-model="privateIdInput"
+                size="md"
+                mono
+                placeholder="输入 QQ 号回车"
+                data-field-path="napcat.event_filter.private"
+                :invalid="Boolean(privateInputError || fieldError('napcat.event_filter.private'))"
+                @input="privateInputError = null"
+                @keydown.enter.prevent="addFilterId('private')"
+              />
+              <LButton variant="ghost" size="sm" @click="addFilterId('private')">添加</LButton>
+            </div>
+            <p
+              v-if="privateInputError || fieldError('napcat.event_filter.private')"
+              role="alert"
+              class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
+            >
+              {{ privateInputError || fieldError('napcat.event_filter.private') }}
+            </p>
+          </div>
         </div>
       </div>
     </div>

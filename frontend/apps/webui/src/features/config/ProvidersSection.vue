@@ -247,7 +247,7 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
             v-if="p.status === 'ok' && p.lastLatencyMs"
             class="lunia-ink-tactile inline-flex items-center gap-1 font-mono text-[length:var(--font-size-sm)] text-[var(--status-success)]"
           >
-            <Check class="h-3.5 w-3.5" />
+            <Check class="h-3.5 w-3.5" :stroke-width="1.8" />
             {{ p.lastLatencyMs }}ms
           </span>
           <span v-else-if="p.status === 'error'" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
@@ -271,7 +271,7 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
             :disabled="p.enabled === false"
             @click="onTestProvider(p.id)"
           >
-            <Play v-if="testingProviderId !== p.id" class="h-3.5 w-3.5" />
+            <Play v-if="testingProviderId !== p.id" class="h-3.5 w-3.5" :stroke-width="1.8" />
             <span>测试连接</span>
           </LButton>
 

@@ -25,7 +25,19 @@ const ctxPos = ref({ x: 0, y: 0 })
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const editorRef = ref<InstanceType<typeof LCodeEditor> | null>(null)
 const dragOver = ref(false)
+const restoreError = ref<string | null>(null)
+const restoreConflict = ref(false)
 let dragDepth = 0
+
+watch(
+  () => store.promptDefaultDialogOpen,
+  (isOpen) => {
+    if (!isOpen) {
+      restoreError.value = null
+      restoreConflict.value = false
+    }
+  },
+)
 
 // Official Mode never opens the deferred Injections editor
 watch(
@@ -214,12 +226,22 @@ function onContextMenu(e: MouseEvent) {
 }
 
 async function onReloadPrompts() {
+  restoreError.value = null
+  restoreConflict.value = false
   await store.reloadFromBackend()
 }
 
-function onApplyOfficialDefault(content: string) {
+async function onConfirmRestoreOfficialDefault() {
   if (!store.activePromptDoc) return
-  store.applyOfficialPromptDefault(store.activePromptDoc.id, content)
+  restoreError.value = null
+  restoreConflict.value = false
+  const res = await store.restoreOfficialPromptDefault(store.activePromptDoc.id)
+  if (res.ok) {
+    store.promptDefaultDialogOpen = false
+    return
+  }
+  restoreError.value = res.error ?? '恢复官方默认失败'
+  restoreConflict.value = Boolean(res.conflict)
 }
 </script>
 
@@ -365,9 +387,15 @@ function onApplyOfficialDefault(content: string) {
       :title="store.activePromptDoc.title"
       :file-path="store.activePromptDoc.filePath"
       :current-content="store.activePromptDoc.content"
+      :saved-content="store.activePromptDoc.savedContent"
       :default-content="store.activeOfficialPromptDefault"
+      :has-unsaved-draft="isDirty"
       :inactive="store.activePromptDoc.source === 'inactive'"
-      @apply-default="onApplyOfficialDefault"
+      :restoring="store.restoringPrompt"
+      :restore-error="restoreError"
+      :restore-conflict="restoreConflict"
+      @confirm-restore="onConfirmRestoreOfficialDefault"
+      @reload-conflict="onReloadPrompts"
     />
   </div>
 </template>

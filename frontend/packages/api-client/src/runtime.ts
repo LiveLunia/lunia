@@ -10,6 +10,7 @@ export interface BackendRuntimePlatform {
 
 export interface BackendRuntimeStatus {
   status: BackendRuntimeStatusKind
+  runtime_id?: string | null
   actor: { name: string } | null
   uptime_seconds: number
   platforms: BackendRuntimePlatform[]

@@ -96,7 +96,7 @@ const actions = computed<CommandAction[]>(() => {
       id: 'nav-settings',
       group: '工作区',
       title: '设置',
-      subtitle: '安全认证、运行限制与服务状态',
+      subtitle: '安全认证、面板显示时区与服务状态',
       shortcut: 'Alt+T',
       run: () => void router.push('/settings'),
     },
@@ -226,6 +226,15 @@ const actions = computed<CommandAction[]>(() => {
       },
     },
     {
+      id: 'cfg-actor-context',
+      group: '角色',
+      title: '角色：上下文与时间 (actor.context)',
+      run: () => {
+        store.selectActorContext()
+        void router.push('/actor')
+      },
+    },
+    {
       id: 'cfg-providers',
       group: '模型服务',
       title: '模型服务：服务商 (llm.providers)',
@@ -253,11 +262,11 @@ const actions = computed<CommandAction[]>(() => {
       },
     },
     {
-      id: 'cfg-limits',
+      id: 'cfg-application',
       group: '设置',
-      title: '设置：框架运行限制 (harness)',
+      title: '设置：显示与服务 (application)',
       run: () => {
-        store.selectSettingsTab('limits')
+        store.selectSettingsTab('application')
         void router.push('/settings')
       },
     },

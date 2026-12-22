@@ -162,7 +162,7 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
     expect(realTrace?.rawRequestPayload.messages[0].segments).toBeUndefined()
   })
 
-  it('keeps official prompt default restoration strictly backend-driven and draft-only', async () => {
+  it('keeps official prompt default restoration backend-driven and uses concise confirmation dialog to save directly', async () => {
     const store = useWorkspaceStore()
     const boot = await luniaService.loadBootstrap()
     store.prompts = boot.prompts
@@ -171,13 +171,14 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
     // Without backend-supplied defaults, official default stays null (never hardcoded)
     expect(store.activeOfficialPromptDefault).toBeNull()
 
-    // Once backend supplies official default content, dialog previews diff and applies to draft only
+    // Once backend supplies official default content, dialog previews diff and opens confirmation dialog before direct save
     store.officialPromptDefaults = { system: '# 官方默认系统约束\n标准内容' }
     expect(store.activeOfficialPromptDefault).toBe('# 官方默认系统约束\n标准内容')
+    store.activePromptDoc!.content = '# 本地未保存草稿'
 
     const host = document.createElement('div')
     document.body.appendChild(host)
-    const applied: string[] = []
+    let confirmedCount = 0
     const app = createApp(
       defineComponent({
         setup() {
@@ -187,11 +188,12 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
               title: '系统基础约束',
               filePath: 'data/prompts/system.md',
               currentContent: store.activePromptDoc!.content,
+              savedContent: store.activePromptDoc!.savedContent,
               defaultContent: store.activeOfficialPromptDefault,
+              hasUnsavedDraft: true,
               'onUpdate:open': () => {},
-              onApplyDefault: (val: string) => {
-                applied.push(val)
-                store.applyOfficialPromptDefault('system', val)
+              onConfirmRestore: () => {
+                confirmedCount += 1
               },
             })
         },
@@ -204,18 +206,24 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
     })
     await nextTick()
 
-    const applyBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('恢复到编辑草稿'),
+    // Step 1: Click 恢复官方默认 -> opens concise confirmation dialog (does NOT invoke restore yet)
+    const triggerBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('恢复官方默认'),
     )
-    expect(applyBtn).toBeDefined()
-    const savedBefore = store.activePromptDoc!.savedContent
-    applyBtn!.click()
+    expect(triggerBtn).toBeDefined()
+    triggerBtn!.click()
     await nextTick()
+    expect(confirmedCount).toBe(0)
+    expect(document.body.textContent).toContain('未保存的编辑草稿')
 
-    expect(applied).toEqual(['# 官方默认系统约束\n标准内容'])
-    expect(store.activePromptDoc!.content).toBe('# 官方默认系统约束\n标准内容')
-    expect(store.activePromptDoc!.savedContent).toBe(savedBefore)
-    expect(store.dirtyPromptIds.has('system')).toBe(true)
+    // Step 2: Confirm inside confirmation LDialog -> emits confirmRestore
+    const confirmBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('确认并直接保存'),
+    )
+    expect(confirmBtn).toBeDefined()
+    confirmBtn!.click()
+    await nextTick()
+    expect(confirmedCount).toBe(1)
   })
 
   it('reorganizes top-level navigation into 5 sections, keeps Platform label NapCat-free, locks actor.id when backend marks locked, and unifies restart-required pill', async () => {
@@ -326,13 +334,14 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
     expect(toast.items.some((t) => t.title === '已强制终止角色进程')).toBe(true)
   })
 
-  it('preserves legacy_filter null semantics until explicitly configured and maps DEC-006 NapCat event_filter & Actor policy cleanly', async () => {
+  it('defaults platform admission filter to unrestricted without authorization gate and maps DEC-006/DEC-014 cleanly', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useWorkspaceStore()
     const boot = await luniaService.loadBootstrap()
     store.savedConfig = structuredClone(boot.config)
     store.draftConfig = structuredClone(boot.config)
+    store.legacyFilter = true
 
     const router = createRouter({
       history: createMemoryHistory(),
@@ -362,20 +371,13 @@ describe('v0.2.x Round 2 UX optimization & IA reorganization', () => {
     })
     await nextTick()
 
-    // Legacy unfiltered config displays explicit warning and keeps event_filter=null (never silently becomes [])
-    expect(host.querySelector('[data-legacy-filter-warning="true"]')).not.toBeNull()
+    // Converged legacy note is quiet; filter selects are immediately visible and default to unrestricted ('all')
+    expect(host.querySelector('[data-legacy-filter-note="true"]')).not.toBeNull()
     expect(toBackendEditable(store.draftConfig!).napcat.event_filter).toBeNull()
-
-    // Clicking configure initializes unrestricted { groups: null, private: null } cleanly
-    const configBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('配置平台收取范围'),
-    )!
-    configBtn.click()
-    await nextTick()
-    expect(store.draftConfig!.napcat.eventFilter).toEqual({ groups: null, private: null })
 
     // Switching group mode to allowlist MUST keep the allowlist input visible even when list is still empty
     const groupSelect = host.querySelector<HTMLSelectElement>('select[aria-label="群聊收取模式"]')!
+    expect(groupSelect.value).toBe('all')
     groupSelect.value = 'allowlist'
     groupSelect.dispatchEvent(new Event('change'))
     await nextTick()

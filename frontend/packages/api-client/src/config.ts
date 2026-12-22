@@ -15,6 +15,7 @@ export interface BackendGeneration {
 export interface BackendModel {
   provider: string
   model_id: string
+  context_window?: number | null
   generation: BackendGeneration | null
 }
 
@@ -49,12 +50,24 @@ export interface BackendActorPolicy {
   ignore_patterns: string[]
 }
 
+export interface BackendActorContext {
+  token_budget: number
+  trim_turns: number
+  time_gap_minutes: number
+  timezone: string
+}
+
 export interface BackendActor {
   id: string
   name: string
   chat_model: string
   response: BackendResponsePolicy
   policy?: BackendActorPolicy
+  context?: BackendActorContext
+}
+
+export interface BackendApplication {
+  display_timezone: string
 }
 
 export interface BackendHarness {
@@ -65,7 +78,8 @@ export interface BackendEditableConfig {
   napcat: BackendNapCat
   llm: BackendLLM
   actor: BackendActor
-  harness: BackendHarness
+  application?: BackendApplication
+  harness?: BackendHarness
 }
 
 export type BackendSecretSource = 'local' | 'environment' | 'none'

@@ -8,6 +8,7 @@ import {
   fetchBackendTurns,
   probeBackendProvider,
   resolveLogsWebSocketUrl,
+  restoreBackendPrompt,
   saveBackendConfig,
   saveBackendPrompt,
   updateBackendSecret,
@@ -22,6 +23,7 @@ import {
   type SecretMutation,
 } from '@lunia/api-client'
 import { isMockMode } from '@/config/runtimeMode'
+import { formatIsoInTimezone } from '@/lib/timezone'
 import { cloneDeep, formatClock, formatShortClock } from '@/lib/utils'
 import { luniaService } from '@/services/luniaService'
 import { useSystemStore } from '@/stores/systemStore'
@@ -41,6 +43,7 @@ import type {
   RuntimeSnapshot,
   SettingsSubSection,
   TurnTrace,
+  TurnUsageSummary,
   ValidationResult,
 } from '@/types/lunia'
 
@@ -101,7 +104,20 @@ function toFloatOrNull(val: number | null | undefined): number | null {
   return Number(val)
 }
 
-/** Converts UI config draft into strict backend M3/DEC-006/DEC-009 Editable projection (extra="forbid", strict=True). */
+export function makeTurnKey(turnId: string, runtimeId?: string | null): string {
+  return runtimeId ? `${runtimeId}::${turnId}` : turnId
+}
+
+export function parseTurnKey(key: string): { turnId: string; runtimeId: string | null } {
+  const idx = key.indexOf('::')
+  if (idx === -1) return { turnId: key, runtimeId: null }
+  return {
+    runtimeId: key.slice(0, idx) || null,
+    turnId: key.slice(idx + 2),
+  }
+}
+
+/** Converts UI config draft into strict backend Editable projection (extra="forbid", strict=True). */
 export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
   const accountId = config.napcat.accountId.trim()
   return {
@@ -139,6 +155,7 @@ export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
           {
             provider: String(m.provider),
             model_id: String(m.modelId),
+            context_window: toIntOrNull(m.contextWindow),
             generation: {
               temperature: toFloatOrNull(m.generation.temperature),
               max_tokens: toIntOrNull(m.generation.max_tokens),
@@ -162,9 +179,18 @@ export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
         ignore_prefixes: config.actor.policy.ignorePrefixes.map((v) => String(v)),
         ignore_patterns: config.actor.policy.ignorePatterns.map((v) => String(v)),
       },
+      context: {
+        token_budget: Math.max(1, Math.trunc(Number(config.actor.context.tokenBudget) || 16384)),
+        trim_turns: Math.max(1, Math.trunc(Number(config.actor.context.trimTurns) || 2)),
+        time_gap_minutes: Math.max(1, Math.trunc(Number(config.actor.context.timeGapMinutes) || 30)),
+        timezone: String(config.actor.context.timezone || 'UTC').trim() || 'UTC',
+      },
+    },
+    application: {
+      display_timezone: String(config.application.displayTimezone || 'UTC').trim() || 'UTC',
     },
     harness: {
-      max_turns: Math.max(1, Math.trunc(Number(config.harness.maxTurns) || 1)),
+      max_turns: Math.max(1, Math.trunc(Number(config.harness.maxTurns) || 20)),
     },
   }
 }
@@ -178,6 +204,7 @@ export function fromBackendConfigSnapshot(
   const prevProviders = new Map((prev?.llm.providers ?? []).map((p) => [p.id, p]))
   const ef = snap.config.napcat.event_filter
   const pol = snap.config.actor.policy
+  const ctx = snap.config.actor.context
 
   return {
     napcat: {
@@ -223,6 +250,7 @@ export function fromBackendConfigSnapshot(
           alias,
           provider: raw.provider,
           modelId: raw.model_id,
+          contextWindow: raw.context_window ?? null,
           generation: {
             temperature: raw.generation?.temperature ?? null,
             max_tokens: raw.generation?.max_tokens ?? null,
@@ -233,7 +261,10 @@ export function fromBackendConfigSnapshot(
       }),
     },
     harness: {
-      maxTurns: snap.config.harness.max_turns,
+      maxTurns: snap.config.harness?.max_turns ?? prev?.harness.maxTurns ?? 20,
+    },
+    application: {
+      displayTimezone: snap.config.application?.display_timezone || 'UTC',
     },
     actor: {
       id: snap.config.actor.id,
@@ -249,6 +280,12 @@ export function fromBackendConfigSnapshot(
         private: { ...(pol?.private ?? {}) },
         ignorePrefixes: [...(pol?.ignore_prefixes ?? [])],
         ignorePatterns: [...(pol?.ignore_patterns ?? [])],
+      },
+      context: {
+        tokenBudget: ctx?.token_budget ?? 16384,
+        trimTurns: ctx?.trim_turns ?? 2,
+        timeGapMinutes: ctx?.time_gap_minutes ?? 30,
+        timezone: ctx?.timezone || 'UTC',
       },
     },
   }
@@ -297,15 +334,7 @@ function fromBackendPromptsResponse(
   })
 }
 
-function formatIsoClock(iso: string, includeMs = true): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0')
-  const base = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  return includeMs ? `${base}.${pad(d.getMilliseconds(), 3)}` : base
-}
-
-export function mapBackendLogItem(item: BackendLogItem): LogEntry {
+export function mapBackendLogItem(item: BackendLogItem, displayTimezone = 'UTC'): LogEntry {
   const upper = item.level.toUpperCase()
   const level: LogLevel =
     upper === 'DEBUG'
@@ -324,12 +353,15 @@ export function mapBackendLogItem(item: BackendLogItem): LogEntry {
         : 'runtime'
   return {
     id: `log-${item.id}`,
-    timestamp: formatIsoClock(item.timestamp, true),
+    seqId: item.id,
+    rawTimestamp: item.timestamp,
+    timestamp: formatIsoInTimezone(item.timestamp, displayTimezone, { includeMs: true }),
     level,
     channel,
     logger: item.logger,
     message: item.message,
     turnId: item.turn_id ?? undefined,
+    runtimeId: item.runtime_id ?? null,
   }
 }
 
@@ -339,46 +371,153 @@ function isBackendRequestError(r: BackendRequestDetail): boolean {
   return Boolean(r.error) || !NON_ERROR_TRACE_STATUSES.has(r.status.toLowerCase())
 }
 
-export function mapBackendRequestsToTrace(items: BackendRequestDetail[]): TurnTrace | null {
-  if (items.length === 0) return null
-  const first = items[0]
-  const last = items[items.length - 1]
-  const totalDuration = items.reduce((s, r) => s + r.duration_ms, 0)
-  const inputTokens = items.reduce((s, r) => s + (r.usage?.input_tokens ?? 0), 0)
-  const outputTokens = items.reduce((s, r) => s + (r.usage?.output_tokens ?? 0), 0)
-  const totalTokens = items.reduce((s, r) => s + (r.usage?.total_tokens ?? 0), 0)
-  const failedItem = items.find(isBackendRequestError)
+function resolveStepUsage(r: BackendRequestDetail): {
+  source: 'reported' | 'estimated' | 'unknown'
+  label: string
+  tokens: number | null
+} {
+  if (r.usage !== null && (r.usage_source === undefined || r.usage_source === 'reported')) {
+    return {
+      source: 'reported',
+      label: `实报 ${r.usage.input_tokens.toLocaleString()}→${r.usage.output_tokens.toLocaleString()} (${r.usage.total_tokens.toLocaleString()} tok)`,
+      tokens: r.usage.total_tokens,
+    }
+  }
+  if (r.estimate !== null && r.estimate !== undefined) {
+    return {
+      source: 'estimated',
+      label: `~${r.estimate.total_tokens.toLocaleString()} tok（估算）`,
+      tokens: r.estimate.total_tokens,
+    }
+  }
+  return {
+    source: 'unknown',
+    label: '用量未知',
+    tokens: null,
+  }
+}
 
-  const outputParts = items
+function resolveTurnUsageSummary(items: BackendRequestDetail[]): TurnUsageSummary {
+  const fromBackend = items[items.length - 1]?.turn_usage ?? items[0]?.turn_usage
+  if (fromBackend) {
+    return {
+      kind: fromBackend.kind,
+      reportedTokens: fromBackend.reported_tokens,
+      estimatedTotalTokens: fromBackend.estimated_total_tokens,
+      complete: fromBackend.complete,
+      recordsComplete: fromBackend.records_complete,
+    }
+  }
+
+  let reportedCount = 0
+  let reportedSum = 0
+  let estimatedCount = 0
+  let estimatedOrReportedSum = 0
+
+  for (const r of items) {
+    if (r.usage !== null) {
+      reportedCount += 1
+      reportedSum += r.usage.total_tokens
+      estimatedOrReportedSum += r.usage.total_tokens
+    } else if (r.estimate !== null && r.estimate !== undefined) {
+      estimatedCount += 1
+      estimatedOrReportedSum += r.estimate.total_tokens
+    }
+  }
+
+  const allReported = items.length > 0 && reportedCount === items.length
+  const allStepsHaveAny = items.length > 0 && reportedCount + estimatedCount === items.length
+  if (allReported) {
+    return {
+      kind: 'reported',
+      reportedTokens: reportedSum,
+      estimatedTotalTokens: null,
+      complete: true,
+      recordsComplete: true,
+    }
+  }
+  if (reportedCount > 0) {
+    return {
+      kind: 'subtotal',
+      reportedTokens: reportedSum,
+      estimatedTotalTokens: estimatedCount > 0 && allStepsHaveAny ? estimatedOrReportedSum : null,
+      complete: false,
+      recordsComplete: true,
+    }
+  }
+  if (estimatedCount > 0) {
+    return {
+      kind: 'estimated',
+      reportedTokens: null,
+      estimatedTotalTokens: estimatedOrReportedSum,
+      complete: false,
+      recordsComplete: true,
+    }
+  }
+  return {
+    kind: 'unknown',
+    reportedTokens: null,
+    estimatedTotalTokens: null,
+    complete: false,
+    recordsComplete: true,
+  }
+}
+
+export function mapBackendRequestsToTrace(
+  items: BackendRequestDetail[],
+  displayTimezone = 'UTC',
+): TurnTrace | null {
+  if (items.length === 0) return null
+  const ordered = [...items].sort((a, b) => (a.step ?? 0) - (b.step ?? 0))
+  const first = ordered[0]
+  const last = ordered[ordered.length - 1]
+  const totalDuration = ordered.reduce((s, r) => s + r.duration_ms, 0)
+  const turnUsage = resolveTurnUsageSummary(ordered)
+  const allReported = ordered.every((r) => r.usage !== null) && turnUsage.recordsComplete
+  const inputTokens = allReported
+    ? ordered.reduce((s, r) => s + (r.usage?.input_tokens ?? 0), 0)
+    : null
+  const outputTokens = allReported
+    ? ordered.reduce((s, r) => s + (r.usage?.output_tokens ?? 0), 0)
+    : null
+  const totalTokens = turnUsage.complete ? turnUsage.reportedTokens : null
+  const failedItem = ordered.find(isBackendRequestError)
+
+  const outputParts = ordered
     .map((r, idx) => {
       const body = r.output ?? ''
-      if (items.length === 1) return body
-      return `--- [step ${idx + 1} · ${r.model}${r.truncated ? ' · truncated' : ''}] ---\n${body}`
+      const stepNum = (r.step ?? idx) + 1
+      if (ordered.length === 1) return body
+      return `--- [step ${stepNum} · ${r.model}${r.truncated ? ' · truncated' : ''}] ---\n${body}`
     })
     .filter(Boolean)
 
-  const messages = items.map((r, idx) => {
+  const messages = ordered.map((r, idx) => {
     const content =
       r.context !== null
         ? r.context
         : '（当前未记录请求上下文：后端日志隐私开关已隐藏或未采集）'
+    const stepNum = (r.step ?? idx) + 1
+    const estTokens = r.usage?.input_tokens ?? r.estimate?.input_tokens ?? -1
     return {
       index: idx,
       role: 'system' as const,
-      positionTag: items.length > 1 ? `step #${idx + 1}` : 'request',
+      positionTag: ordered.length > 1 ? `step #${stepNum}` : 'request',
       sources: [r.provider, r.model, ...(r.truncated ? ['已截断'] : [])],
       content,
       charCount: content.length,
-      estimatedTokens: r.usage?.input_tokens ?? 0,
+      estimatedTokens: estTokens,
     }
   })
 
   return {
-    id: first.turn_id,
+    id: makeTurnKey(first.turn_id, first.runtime_id),
     turnId: first.turn_id,
-    startedAt: formatIsoClock(first.started_at, false),
+    runtimeId: first.runtime_id ?? null,
+    rawStartedAt: first.started_at,
+    startedAt: formatIsoInTimezone(first.started_at, displayTimezone, { includeMs: false }),
     conversation: first.conversation ?? '未知会话',
-    triggerSummary: `${items.length} 次模型请求 · ${last.finish_reason ?? last.status}`,
+    triggerSummary: `${ordered.length} 次模型请求 · ${last.finish_reason ?? last.status}`,
     modelAlias: first.model,
     responseModel: last.model,
     provider: last.provider,
@@ -386,6 +525,7 @@ export function mapBackendRequestsToTrace(items: BackendRequestDetail[]): TurnTr
     durationMs: totalDuration,
     ttftMs: 0,
     usage: { inputTokens, outputTokens, totalTokens },
+    turnUsage,
     finishReason: last.finish_reason ?? last.status,
     rawRequestPayload: {
       model: last.model,
@@ -395,16 +535,22 @@ export function mapBackendRequestsToTrace(items: BackendRequestDetail[]): TurnTr
       messages,
     },
     llmOutputRaw: outputParts.join('\n\n'),
-    steps: items.map((r, idx) => ({
-      id: r.request_id,
-      phase: 'llm',
-      label: `请求 #${idx + 1} · ${r.model}`,
-      summary: r.error
-        ? r.error
-        : `provider=${r.provider} · finish=${r.finish_reason ?? r.status}${r.usage ? ` · ${r.usage.total_tokens} tok` : ''}${r.truncated ? ' · 已截断' : ''}`,
-      latencyMs: r.duration_ms,
-      status: isBackendRequestError(r) ? 'error' : 'ok',
-    })),
+    steps: ordered.map((r, idx) => {
+      const stepNum = (r.step ?? idx) + 1
+      const stepUsage = resolveStepUsage(r)
+      return {
+        id: r.request_id,
+        phase: 'llm',
+        label: `请求 #${stepNum} · ${r.model}`,
+        summary: r.error
+          ? r.error
+          : `provider=${r.provider} · finish=${r.finish_reason ?? r.status} · ${stepUsage.label}${r.truncated ? ' · 已截断' : ''}`,
+        latencyMs: r.duration_ms,
+        status: isBackendRequestError(r) ? 'error' : 'ok',
+        usageLabel: stepUsage.label,
+        usageSource: stepUsage.source,
+      }
+    }),
     error: failedItem
       ? {
           code: failedItem.status.toUpperCase(),
@@ -437,7 +583,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const actorIdLocked = ref(false)
   const legacyFilter = ref(false)
   const activeConfigSection = ref<ConfigDomainSection>('providers')
-  const activeActorMode = ref<'profile' | 'prompts'>('prompts')
+  const activeActorMode = ref<'profile' | 'context' | 'prompts'>('prompts')
   const activeModelsTab = ref<ModelsSubSection>('providers')
   const activePlatformTab = ref<PlatformSubSection>('napcat')
   const activeSettingsTab = ref<SettingsSubSection>('security')
@@ -445,6 +591,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const highlightedProviderId = ref<string | null>(null)
   const configDiffOpen = ref(false)
   const localYamlDrafts = ref<Record<string, { open: boolean; text: string; error: string | null }>>({})
+  const displayTimezone = computed(() => savedConfig.value?.application.displayTimezone || 'UTC')
   /**
    * Transient, memory-only secret mutations (NEVER persisted, NEVER written into draftConfig/YAML/Diff).
    * Keyed by `provider:<id>` or `napcat:token`.
@@ -469,6 +616,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   } | null>(null)
   let promptJumpSeq = 0
   const savingPrompt = ref(false)
+  const restoringPrompt = ref(false)
   const previewHasImages = ref(true)
   const previewObserving = ref(false)
 
@@ -481,6 +629,11 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const logStreamStatus = ref<'idle' | 'connecting' | 'connected' | 'disconnected' | 'unauthorized'>(
     isMockMode ? 'connected' : 'idle',
   )
+  const logStreamId = ref<string | null>(null)
+  const logCursor = ref<number>(0)
+  const logGapDetected = ref<boolean>(false)
+  const logClearedBeforeId = ref<number>(0)
+  const logRuntimeFilter = ref<string>('all')
   const turnSummaries = ref<BackendRequestSummary[]>([])
   const loadingTurns = ref(false)
   const loadingTurnDetail = ref(false)
@@ -616,7 +769,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       const summaries = await fetchBackendTurns()
       turnSummaries.value = summaries
       if (!selectedTraceId.value && summaries.length > 0) {
-        selectedTraceId.value = summaries[0].turn_id
+        selectedTraceId.value = makeTurnKey(summaries[0].turn_id, summaries[0].runtime_id)
       }
     } catch {
       // Keep previous turns if transient error occurs; 401 handled globally
@@ -625,15 +778,19 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     }
   }
 
-  async function loadBackendTurnDetail(turnId: string): Promise<void> {
-    if (isMockMode || !system.capabilities.turn_trace || !turnId) return
+  async function loadBackendTurnDetail(turnKeyOrId: string, explicitRuntimeId?: string | null): Promise<void> {
+    if (isMockMode || !system.capabilities.turn_trace || !turnKeyOrId) return
+    const parsed = parseTurnKey(turnKeyOrId)
+    const runtimeId = explicitRuntimeId !== undefined ? explicitRuntimeId : parsed.runtimeId
+    const turnId = parsed.turnId
+    const cacheKey = makeTurnKey(turnId, runtimeId)
     loadingTurnDetail.value = true
     turnDetailError.value = null
     try {
-      const items = await fetchBackendTurnDetail(turnId)
-      const mapped = mapBackendRequestsToTrace(items)
+      const items = await fetchBackendTurnDetail(turnId, runtimeId)
+      const mapped = mapBackendRequestsToTrace(items, displayTimezone.value)
       if (mapped) {
-        turnDetailCache.value = { ...turnDetailCache.value, [turnId]: mapped }
+        turnDetailCache.value = { ...turnDetailCache.value, [cacheKey]: mapped, [mapped.id]: mapped }
       }
     } catch (err) {
       turnDetailError.value = err instanceof Error ? err.message : '读取轮次详情失败'
@@ -677,8 +834,77 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     if (!isMockMode) logStreamStatus.value = 'idle'
   }
 
-  function connectLogStream() {
+  function hasLogSeqId(seqId: number): boolean {
+    return (
+      logs.value.some((l) => l.seqId === seqId) ||
+      pausedBuffer.value.some((l) => l.seqId === seqId)
+    )
+  }
+
+  function applyBackendLogFrame(frame: BackendLogFrame) {
+    if (frame.type === 'history') {
+      const incomingStreamId = frame.stream_id ?? null
+      const streamChanged = Boolean(
+        incomingStreamId && logStreamId.value && incomingStreamId !== logStreamId.value,
+      )
+      if (streamChanged) {
+        logClearedBeforeId.value = 0
+        turnDetailCache.value = {}
+      }
+      if (incomingStreamId) {
+        logStreamId.value = incomingStreamId
+      }
+
+      const itemMaxId = frame.items.reduce((max, item) => Math.max(max, item.id), 0)
+      const frameCursor = typeof frame.cursor === 'number' ? frame.cursor : itemMaxId
+      const hadPriorCursor = logCursor.value > 0
+      const shouldReplace = frame.gap === true || streamChanged || !hadPriorCursor
+
+      if (shouldReplace) {
+        const minAllowedId = streamChanged ? 0 : logClearedBeforeId.value
+        logs.value = frame.items
+          .filter((item) => item.id > minAllowedId)
+          .map((item) => mapBackendLogItem(item, displayTimezone.value))
+        pausedBuffer.value = []
+        if (frame.gap === true) {
+          logGapDetected.value = true
+        } else if (!hadPriorCursor) {
+          logGapDetected.value = false
+        }
+      } else {
+        // Incremental replay after transient reconnect: deduplicate by seqId and append cleanly
+        for (const item of frame.items) {
+          if (item.id <= logClearedBeforeId.value) continue
+          if (hasLogSeqId(item.id)) continue
+          appendLog(mapBackendLogItem(item, displayTimezone.value))
+        }
+      }
+
+      logCursor.value = Math.max(streamChanged ? 0 : logCursor.value, frameCursor, itemMaxId)
+      scheduleTurnsRefresh()
+      return
+    }
+
+    if (frame.type === 'log') {
+      const item = frame.data
+      logCursor.value = Math.max(logCursor.value, item.id)
+      if (item.id <= logClearedBeforeId.value || hasLogSeqId(item.id)) return
+      appendLog(mapBackendLogItem(item, displayTimezone.value))
+      if (item.turn_id) {
+        scheduleTurnsRefresh()
+      }
+    }
+  }
+
+  function connectLogStream(opts?: { resetCursor?: boolean }) {
     if (isMockMode || !system.capabilities.logs || typeof WebSocket === 'undefined') return
+    if (opts?.resetCursor) {
+      disconnectLogStream()
+      logStreamId.value = null
+      logCursor.value = 0
+      logClearedBeforeId.value = 0
+      logGapDetected.value = false
+    }
     if (
       logSocket &&
       (logSocket.readyState === WebSocket.OPEN || logSocket.readyState === WebSocket.CONNECTING)
@@ -692,7 +918,12 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     logIntentionalClose = false
     logStreamStatus.value = 'connecting'
 
-    const ws = new WebSocket(resolveLogsWebSocketUrl())
+    const wsUrl = resolveLogsWebSocketUrl(
+      logCursor.value > 0
+        ? { after: logCursor.value, streamId: logStreamId.value }
+        : undefined,
+    )
+    const ws = new WebSocket(wsUrl)
     logSocket = ws
 
     ws.onopen = () => {
@@ -719,17 +950,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       }
       try {
         const frame = JSON.parse(String(event.data)) as BackendLogFrame
-        if (frame.type === 'history') {
-          logs.value = frame.items.map(mapBackendLogItem)
-          pausedBuffer.value = []
-          turnDetailCache.value = {}
-          scheduleTurnsRefresh()
-        } else if (frame.type === 'log') {
-          appendLog(mapBackendLogItem(frame.data))
-          if (frame.data.turn_id) {
-            scheduleTurnsRefresh()
-          }
-        }
+        applyBackendLogFrame(frame)
       } catch {
         // Ignore malformed frame safely
       }
@@ -855,6 +1076,11 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     configDiffOpen.value = false
     logs.value = []
     pausedBuffer.value = []
+    logStreamId.value = null
+    logCursor.value = 0
+    logGapDetected.value = false
+    logClearedBeforeId.value = 0
+    logRuntimeFilter.value = 'all'
     turnSummaries.value = []
     turnDetailCache.value = {}
     turnDetailError.value = null
@@ -899,7 +1125,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       return
     }
     logs.value.push(entry)
-    if (logs.value.length > 260) logs.value.splice(0, logs.value.length - 260)
+    if (logs.value.length > 600) logs.value.splice(0, logs.value.length - 600)
   }
 
   const savedYaml = computed(() =>
@@ -928,13 +1154,25 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const dirtyConfigSections = computed(() => {
     const set = new Set<ConfigDomainSection>()
     if (!savedConfig.value || !draftConfig.value) return set
-    for (const sec of ['providers', 'models', 'actor', 'napcat', 'harness'] as const) {
+    for (const sec of ['providers', 'models', 'actor_context', 'napcat', 'application'] as const) {
       if (
         luniaService.sectionToYaml(savedConfig.value, sec) !==
         luniaService.sectionToYaml(draftConfig.value, sec)
       ) {
         set.add(sec)
       }
+    }
+    const actorProfileSnap = (cfg: LuniaConfig) =>
+      JSON.stringify({
+        id: cfg.actor.id,
+        name: cfg.actor.name,
+        chatModel: cfg.actor.chatModel,
+        toolModel: cfg.actor.toolModel,
+        response: cfg.actor.response,
+        policy: cfg.actor.policy,
+      })
+    if (actorProfileSnap(savedConfig.value) !== actorProfileSnap(draftConfig.value)) {
+      set.add('actor')
     }
     for (const [key, mut] of Object.entries(secretMutations.value)) {
       if (mut.action === 'keep') continue
@@ -975,7 +1213,10 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   })
 
   const hasActorDirty = computed(
-    () => dirtyConfigSections.value.has('actor') || dirtyPromptIds.value.size > 0,
+    () =>
+      dirtyConfigSections.value.has('actor') ||
+      dirtyConfigSections.value.has('actor_context') ||
+      dirtyPromptIds.value.size > 0,
   )
 
   const hasModelsDirty = computed(
@@ -984,7 +1225,19 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
 
   const hasPlatformsDirty = computed(() => dirtyConfigSections.value.has('napcat'))
 
-  const hasSettingsLimitsDirty = computed(() => dirtyConfigSections.value.has('harness'))
+  const hasSettingsApplicationDirty = computed(() => dirtyConfigSections.value.has('application'))
+
+  const distinctLogRuntimeIds = computed(() => {
+    const ids: string[] = []
+    const seen = new Set<string>()
+    for (const entry of logs.value) {
+      if (entry.runtimeId && !seen.has(entry.runtimeId)) {
+        seen.add(entry.runtimeId)
+        ids.push(entry.runtimeId)
+      }
+    }
+    return ids
+  })
 
   const assembledPreview = computed(() =>
     luniaService.assemblePromptPreview(prompts.value, isMockMode ? injections.value : [], {
@@ -998,22 +1251,37 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     return logs.value.filter((entry) => {
       if (logChannel.value !== 'all' && entry.channel !== logChannel.value) return false
       if (!logLevels.value.includes(entry.level)) return false
+      if (logRuntimeFilter.value === 'management' && entry.runtimeId) return false
+      if (
+        logRuntimeFilter.value !== 'all' &&
+        logRuntimeFilter.value !== 'management' &&
+        entry.runtimeId !== logRuntimeFilter.value
+      ) {
+        return false
+      }
       if (!q) return true
       return (
         entry.message.toLowerCase().includes(q) ||
         entry.logger.toLowerCase().includes(q) ||
         (entry.detail?.toLowerCase().includes(q) ?? false) ||
-        (entry.turnId?.toLowerCase().includes(q) ?? false)
+        (entry.turnId?.toLowerCase().includes(q) ?? false) ||
+        (entry.runtimeId?.toLowerCase().includes(q) ?? false)
       )
     })
   })
 
   const selectedTrace = computed(() => {
     if (!isMockMode) {
-      const id = selectedTraceId.value || turnSummaries.value[0]?.turn_id || ''
-      if (!id) return null
-      if (turnDetailCache.value[id]) return turnDetailCache.value[id]
-      const matching = turnSummaries.value.filter((t) => t.turn_id === id)
+      const firstSummary = turnSummaries.value[0]
+      const key =
+        selectedTraceId.value ||
+        (firstSummary ? makeTurnKey(firstSummary.turn_id, firstSummary.runtime_id) : '')
+      if (!key) return null
+      if (turnDetailCache.value[key]) return turnDetailCache.value[key]
+      const { turnId, runtimeId } = parseTurnKey(key)
+      const matching = turnSummaries.value.filter(
+        (t) => t.turn_id === turnId && (runtimeId === null || (t.runtime_id ?? null) === runtimeId),
+      )
       if (matching.length === 0) return null
       return mapBackendRequestsToTrace(
         matching.map((m) => ({
@@ -1022,6 +1290,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
           output: null,
           truncated: false,
         })),
+        displayTimezone.value,
       )
     }
     return traces.value.find((t) => t.id === selectedTraceId.value) ?? traces.value[0] ?? null
@@ -1421,21 +1690,70 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     return true
   }
 
-  function applyOfficialPromptDefault(id: PromptDocument['id'], defaultContent: string): boolean {
+  /** Confirms and directly saves the official default prompt template via POST /api/v1/prompts/restore. */
+  async function restoreOfficialPromptDefault(
+    id: PromptDocument['id'],
+  ): Promise<{ ok: boolean; conflict?: boolean; error?: string }> {
     const doc = prompts.value.find((p) => p.id === id)
-    if (!doc) return false
-    if (doc.content === defaultContent) {
-      toast.push({ title: '当前草稿已与官方默认一致', tone: 'neutral' })
-      return false
+    if (!doc) return { ok: false, error: '未找到目标提示词' }
+
+    if (!isMockMode) {
+      if (!system.capabilities.prompts) {
+        const msg = '提示词恢复接口暂未开放'
+        toast.push({ title: msg, tone: 'warning' })
+        return { ok: false, error: msg }
+      }
+      restoringPrompt.value = true
+      try {
+        const res = await restoreBackendPrompt(configRevision.value, id, true)
+        configRevision.value = res.revision
+        restartRequired.value = res.restart_required
+        prompts.value = fromBackendPromptsResponse(res, prompts.value, {
+          preserveDirty: true,
+          savedId: id,
+        })
+        syncOfficialDefaultsFromResponse(res)
+        clearRevisionConflict()
+        promptDiffOpen.value = false
+        toast.push({
+          title: `已恢复并保存 ${doc.shortLabel} 官方默认`,
+          detail: res.restart_required ? '角色运行中，重启角色后生效' : doc.filePath,
+          tone: res.restart_required ? 'warning' : 'success',
+        })
+        return { ok: true }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          if (err.code === 'inline_system') {
+            const msg = err.message || '旧内联 system_prompt 优先，当前槽位未生效，无法恢复默认'
+            toast.push({ title: '无法恢复默认模板', detail: msg, tone: 'warning' })
+            return { ok: false, error: msg }
+          }
+          markRevisionConflict(err.message)
+          const msg = err.message || '提示词已在外部更新，存在修订冲突，请先重新加载最新内容'
+          toast.push({ title: '提示词存在修订冲突', detail: msg, tone: 'warning' })
+          return { ok: false, conflict: true, error: msg }
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        toast.push({ title: '恢复官方默认失败', detail: msg, tone: 'error' })
+        return { ok: false, error: msg }
+      } finally {
+        restoringPrompt.value = false
+      }
     }
-    doc.content = defaultContent
-    promptDiffOpen.value = doc.content !== doc.savedContent
-    toast.push({
-      title: `已恢复 ${doc.shortLabel} 官方默认到草稿`,
-      detail: '尚未写入磁盘，请确认后点击「保存」或「撤销」',
-      tone: 'success',
-    })
-    return true
+
+    const def = officialPromptDefaults.value[id]
+    if (typeof def !== 'string') {
+      return { ok: false, error: '当前暂无官方默认模板' }
+    }
+    restoringPrompt.value = true
+    await new Promise((r) => setTimeout(r, 100))
+    doc.content = def
+    doc.savedContent = def
+    doc.updatedAt = `今天 ${formatShortClock().slice(0, 5)}`
+    promptDiffOpen.value = false
+    restoringPrompt.value = false
+    toast.push({ title: `已恢复并保存 ${doc.shortLabel} 官方默认`, tone: 'success' })
+    return { ok: true }
   }
 
   function requestPromptImport() {
@@ -1453,6 +1771,12 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   function selectActorProfile() {
     activeActorMode.value = 'profile'
     activeConfigSection.value = 'actor'
+    configDiffOpen.value = false
+  }
+
+  function selectActorContext() {
+    activeActorMode.value = 'context'
+    activeConfigSection.value = 'actor_context'
     configDiffOpen.value = false
   }
 
@@ -1476,8 +1800,8 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
 
   function selectSettingsTab(tab: SettingsSubSection) {
     activeSettingsTab.value = tab
-    if (tab === 'limits') {
-      activeConfigSection.value = 'harness'
+    if (tab === 'application') {
+      activeConfigSection.value = 'application'
     }
     configDiffOpen.value = false
   }
@@ -1513,6 +1837,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       alias,
       provider: targetProvider,
       modelId: '',
+      contextWindow: null,
       generation: { temperature: null, max_tokens: null, reasoning_effort: null },
     })
     focusModelInCatalog(alias)
@@ -1658,18 +1983,35 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   }
 
   function clearLogs() {
+    logClearedBeforeId.value = Math.max(logClearedBeforeId.value, logCursor.value)
     logs.value = []
     pausedBuffer.value = []
-    toast.push({ title: '已清空日志视图', tone: 'neutral' })
+    toast.push({
+      title: '已清空当前日志显示',
+      detail: isMockMode ? undefined : '仅清除本页显示，不影响管理服务保留的运行记录',
+      tone: 'neutral',
+    })
   }
 
-  function jumpToTurnById(turnId: string) {
+  function dismissLogGap() {
+    logGapDetected.value = false
+  }
+
+  function reloadLogsSnapshot() {
+    if (isMockMode) return
+    connectLogStream({ resetCursor: true })
+  }
+
+  function jumpToTurnById(turnKeyOrId: string, runtimeId?: string | null) {
     if (!isMockMode) {
-      selectedTraceId.value = turnId
-      void loadBackendTurnDetail(turnId)
+      const parsed = parseTurnKey(turnKeyOrId)
+      const effectiveRuntimeId = runtimeId !== undefined ? runtimeId : parsed.runtimeId
+      const key = makeTurnKey(parsed.turnId, effectiveRuntimeId)
+      selectedTraceId.value = key
+      void loadBackendTurnDetail(parsed.turnId, effectiveRuntimeId)
       return
     }
-    const found = traces.value.find((t) => t.turnId === turnId || t.id === turnId)
+    const found = traces.value.find((t) => t.turnId === turnKeyOrId || t.id === turnKeyOrId)
     if (found) selectedTraceId.value = found.id
   }
 
@@ -1687,6 +2029,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     configRevision,
     actorIdLocked,
     legacyFilter,
+    displayTimezone,
     savedYaml,
     liveDraftYaml,
     configValidation,
@@ -1695,7 +2038,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     hasActorDirty,
     hasModelsDirty,
     hasPlatformsDirty,
-    hasSettingsLimitsDirty,
+    hasSettingsApplicationDirty,
     activeConfigSection,
     activeActorMode,
     activeModelsTab,
@@ -1731,6 +2074,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     promptImportTrigger,
     pendingPromptJump,
     savingPrompt,
+    restoringPrompt,
     previewHasImages,
     previewObserving,
     assembledPreview,
@@ -1738,7 +2082,12 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     logs,
     pausedBuffer,
     filteredLogs,
+    distinctLogRuntimeIds,
     logStreamStatus,
+    logStreamId,
+    logCursor,
+    logGapDetected,
+    logRuntimeFilter,
     traces,
     turnSummaries,
     loadingTurns,
@@ -1760,6 +2109,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     loadBackendPromptsData,
     loadBackendTurns,
     loadBackendTurnDetail,
+    applyBackendLogFrame,
     connectLogStream,
     disconnectLogStream,
     resumeLiveStreams,
@@ -1777,10 +2127,11 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     testProvider,
     updatePromptContent,
     applyImportedPrompt,
-    applyOfficialPromptDefault,
+    restoreOfficialPromptDefault,
     requestPromptImport,
     requestPromptJump,
     selectActorProfile,
+    selectActorContext,
     selectPromptModule,
     selectModelsTab,
     selectPlatformTab,
@@ -1802,6 +2153,8 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     toggleLogLevel,
     toggleLogsPaused,
     clearLogs,
+    dismissLogGap,
+    reloadLogsSnapshot,
     jumpToTurnById,
   }
 })

@@ -151,7 +151,7 @@ function openModelsCatalog() {
             </LHelpPopover>
           </div>
           <LStatusBadge v-if="store.actorIdLocked" tone="neutral" size="xs">
-            <Lock class="h-3 w-3" />
+            <Lock class="h-3 w-3" :stroke-width="1.8" />
             <span>已固定</span>
           </LStatusBadge>
         </div>
@@ -179,7 +179,7 @@ function openModelsCatalog() {
             @click="openModelsCatalog"
           >
             <span>管理模型目录</span>
-            <ArrowUpRight class="h-3 w-3" />
+            <ArrowUpRight class="h-3 w-3" :stroke-width="1.8" />
           </button>
         </div>
 
@@ -330,7 +330,7 @@ function openModelsCatalog() {
                 danger
                 @click="removePolicyOverride(entry.kind, entry.id)"
               >
-                <Trash2 class="h-3.5 w-3.5" />
+                <Trash2 class="h-3.5 w-3.5" :stroke-width="1.8" />
               </LIconButton>
             </div>
           </div>

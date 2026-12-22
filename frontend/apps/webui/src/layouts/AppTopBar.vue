@@ -2,9 +2,9 @@
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   Command,
   Eye,
-  FileCode2,
   GitCompare,
   HelpCircle,
   History,
@@ -57,10 +57,11 @@ const isPromptMode = computed(
 
 const isConfigMode = computed(
   () =>
-    (props.section === 'actor' && store.activeActorMode === 'profile') ||
+    (props.section === 'actor' &&
+      (store.activeActorMode === 'profile' || store.activeActorMode === 'context')) ||
     props.section === 'models' ||
     props.section === 'platforms' ||
-    (props.section === 'settings' && store.activeSettingsTab === 'limits'),
+    (props.section === 'settings' && store.activeSettingsTab === 'application'),
 )
 
 const canQuickRestart = computed(
@@ -189,7 +190,7 @@ async function onRestartFromBanner() {
               tooltip="官方默认模板"
               @click="store.promptDefaultDialogOpen = true"
             >
-              <FileCode2 class="h-[var(--icon-sm)] w-[var(--icon-sm)]" :stroke-width="1.8" />
+              <BookOpen class="h-[var(--icon-sm)] w-[var(--icon-sm)]" :stroke-width="1.8" />
             </LIconButton>
 
             <LIconButton
@@ -439,7 +440,7 @@ async function onRestartFromBanner() {
             模拟异常
           </LButton>
 
-          <LIconButton label="清空日志视图" tooltip="清空视图" @click="store.clearLogs()">
+          <LIconButton label="清空当前日志显示" tooltip="清空当前显示" @click="store.clearLogs()">
             <Trash2 class="h-[var(--icon-sm)] w-[var(--icon-sm)]" :stroke-width="1.8" />
           </LIconButton>
 

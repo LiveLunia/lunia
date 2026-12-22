@@ -1,6 +1,7 @@
 import { parse as parseYaml, stringify as stringifyYaml, YAMLParseError } from 'yaml'
 import { isMockMode } from '@/config/runtimeMode'
 import { extractMarkdownHeadings } from '@/lib/promptImport'
+import { isValidIanaTimezone } from '@/lib/timezone'
 import { cloneDeep, estimateTokens, formatClock, formatShortClock } from '@/lib/utils'
 import {
   createInitialSnapshot,
@@ -65,6 +66,12 @@ function configToRawObject(config: LuniaConfig) {
       ignore_prefixes: [...config.actor.policy.ignorePrefixes],
       ignore_patterns: [...config.actor.policy.ignorePatterns],
     },
+    context: {
+      token_budget: config.actor.context.tokenBudget,
+      trim_turns: config.actor.context.trimTurns,
+      time_gap_minutes: config.actor.context.timeGapMinutes,
+      timezone: config.actor.context.timezone,
+    },
   }
   if (isMockMode && config.actor.toolModel) {
     actor.tool_model = config.actor.toolModel
@@ -91,6 +98,9 @@ function configToRawObject(config: LuniaConfig) {
           {
             provider: m.provider,
             model_id: m.modelId,
+            ...(m.contextWindow !== undefined && m.contextWindow !== null
+              ? { context_window: m.contextWindow }
+              : {}),
             generation: {
               temperature: m.generation.temperature,
               max_tokens: m.generation.max_tokens,
@@ -99,6 +109,9 @@ function configToRawObject(config: LuniaConfig) {
           },
         ]),
       ),
+    },
+    application: {
+      display_timezone: config.application.displayTimezone,
     },
     harness: {
       max_turns: config.harness.maxTurns,
@@ -141,8 +154,12 @@ export class LuniaMockService implements LuniaApi {
         return stringifyYaml({ models: raw.llm.models }, { indent: 2 })
       case 'actor':
         return stringifyYaml({ actor: raw.actor }, { indent: 2 })
+      case 'actor_context':
+        return stringifyYaml({ context: raw.actor.context }, { indent: 2 })
       case 'napcat':
         return stringifyYaml({ napcat: raw.napcat }, { indent: 2 })
+      case 'application':
+        return stringifyYaml({ application: raw.application }, { indent: 2 })
       case 'harness':
         return stringifyYaml({ harness: raw.harness }, { indent: 2 })
     }
@@ -215,7 +232,9 @@ export class LuniaMockService implements LuniaApi {
       if (section === 'providers') raw.llm.providers = parsed.providers ?? parsed
       else if (section === 'models') raw.llm.models = parsed.models ?? parsed
       else if (section === 'actor') raw.actor = parsed.actor ?? parsed
+      else if (section === 'actor_context') raw.actor.context = parsed.context ?? parsed
       else if (section === 'napcat') raw.napcat = parsed.napcat ?? parsed
+      else if (section === 'application') raw.application = parsed.application ?? parsed
       else if (section === 'harness') raw.harness = parsed.harness ?? parsed
       const mergedYaml = stringifyYaml(raw, { indent: 2 })
       const res = this.parseYamlToConfig(mergedYaml, prev)
@@ -363,6 +382,56 @@ export class LuniaMockService implements LuniaApi {
         }),
       )
     }
+    if (!Number.isInteger(config.actor.context.tokenBudget) || config.actor.context.tokenBudget < 1) {
+      issues.push(
+        withLine({
+          path: 'actor.context.token_budget',
+          section: 'actor_context',
+          severity: 'error',
+          message: 'Token 预算必须为正整数',
+        }),
+      )
+    }
+    if (!Number.isInteger(config.actor.context.trimTurns) || config.actor.context.trimTurns < 1) {
+      issues.push(
+        withLine({
+          path: 'actor.context.trim_turns',
+          section: 'actor_context',
+          severity: 'error',
+          message: '每次裁剪轮数必须为正整数',
+        }),
+      )
+    }
+    if (!Number.isInteger(config.actor.context.timeGapMinutes) || config.actor.context.timeGapMinutes < 1) {
+      issues.push(
+        withLine({
+          path: 'actor.context.time_gap_minutes',
+          section: 'actor_context',
+          severity: 'error',
+          message: '时间展示间隔必须为正整数（分钟）',
+        }),
+      )
+    }
+    if (!isValidIanaTimezone(config.actor.context.timezone)) {
+      issues.push(
+        withLine({
+          path: 'actor.context.timezone',
+          section: 'actor_context',
+          severity: 'error',
+          message: `无效的 IANA 时区名称 "${config.actor.context.timezone || ''}"（例如 UTC、Asia/Shanghai）`,
+        }),
+      )
+    }
+    if (!isValidIanaTimezone(config.application.displayTimezone)) {
+      issues.push(
+        withLine({
+          path: 'application.display_timezone',
+          section: 'application',
+          severity: 'error',
+          message: `无效的 IANA 时区名称 "${config.application.displayTimezone || ''}"（例如 UTC、Asia/Shanghai）`,
+        }),
+      )
+    }
     if (!config.actor.name.trim()) {
       issues.push(
         withLine({
@@ -499,6 +568,20 @@ export class LuniaMockService implements LuniaApi {
         )
       }
       if (
+        m.contextWindow !== undefined &&
+        m.contextWindow !== null &&
+        (!Number.isInteger(m.contextWindow) || m.contextWindow < 1)
+      ) {
+        issues.push(
+          withLine({
+            path: `llm.models.${m.alias}.context_window`,
+            section: 'models',
+            severity: 'error',
+            message: 'context_window 必须为正整数或留空',
+          }),
+        )
+      }
+      if (
         m.generation.max_tokens !== null &&
         (!Number.isInteger(m.generation.max_tokens) || m.generation.max_tokens < 1)
       ) {
@@ -579,12 +662,21 @@ export class LuniaMockService implements LuniaApi {
           alias,
           provider: String(raw?.provider ?? ''),
           modelId: String(raw?.model_id ?? ''),
+          contextWindow:
+            raw?.context_window === null || raw?.context_window === undefined || raw?.context_window === ''
+              ? null
+              : Number(raw.context_window),
           generation: {
             temperature: raw?.generation?.temperature ?? null,
             max_tokens: raw?.generation?.max_tokens ?? null,
             reasoning_effort: raw?.generation?.reasoning_effort ?? null,
           },
         }))
+      }
+      if (doc.application && typeof doc.application === 'object') {
+        if (doc.application.display_timezone !== undefined) {
+          next.application.displayTimezone = String(doc.application.display_timezone ?? 'UTC')
+        }
       }
       if (doc.harness) {
         next.harness.maxTurns = Number(doc.harness.max_turns ?? next.harness.maxTurns)
@@ -619,6 +711,14 @@ export class LuniaMockService implements LuniaApi {
             ignorePatterns: Array.isArray(doc.actor.policy.ignore_patterns)
               ? doc.actor.policy.ignore_patterns.map(String).filter((s: string) => s.length > 0)
               : [],
+          }
+        }
+        if (doc.actor.context && typeof doc.actor.context === 'object') {
+          next.actor.context = {
+            tokenBudget: Number(doc.actor.context.token_budget ?? next.actor.context.tokenBudget),
+            trimTurns: Number(doc.actor.context.trim_turns ?? next.actor.context.trimTurns),
+            timeGapMinutes: Number(doc.actor.context.time_gap_minutes ?? next.actor.context.timeGapMinutes),
+            timezone: String(doc.actor.context.timezone ?? next.actor.context.timezone),
           }
         }
       }

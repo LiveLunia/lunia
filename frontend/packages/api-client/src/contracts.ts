@@ -2,11 +2,11 @@ export type RuntimeStatus = 'running' | 'stopped' | 'starting' | 'stopping' | 'r
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
 export type LogChannel = 'perception' | 'llm' | 'runtime' | 'error'
 export type PromptModuleId = 'system' | 'personality' | 'perception' | 'xmlite' | 'injections'
-export type ConfigDomainSection = 'providers' | 'models' | 'actor' | 'napcat' | 'harness'
-export type ActorSubSection = 'profile' | PromptModuleId
+export type ConfigDomainSection = 'providers' | 'models' | 'actor' | 'actor_context' | 'napcat' | 'application' | 'harness'
+export type ActorSubSection = 'profile' | 'context' | PromptModuleId
 export type ModelsSubSection = 'providers' | 'models'
 export type PlatformSubSection = 'napcat'
-export type SettingsSubSection = 'security' | 'limits' | 'application'
+export type SettingsSubSection = 'security' | 'application'
 export type StudioSection = 'studio-graph' | 'studio-lab' | 'studio-benchmark'
 export type WorkspaceSection = 'actor' | 'models' | 'platforms' | 'runtime' | 'settings' | 'plugins' | StudioSection
 export type SecretSourceMode = 'local' | 'env'
@@ -41,7 +41,19 @@ export interface ModelAliasConfig {
   alias: string
   provider: string
   modelId: string
+  contextWindow?: number | null
   generation: ModelGenerationConfig
+}
+
+export interface ActorContextConfig {
+  tokenBudget: number
+  trimTurns: number
+  timeGapMinutes: number
+  timezone: string
+}
+
+export interface ApplicationConfig {
+  displayTimezone: string
 }
 
 export type ActorPolicyMode = 'blocked' | 'listen' | 'interact'
@@ -77,6 +89,7 @@ export interface LuniaConfig {
   harness: {
     maxTurns: number
   }
+  application: ApplicationConfig
   actor: {
     id: string
     name: string
@@ -87,6 +100,7 @@ export interface LuniaConfig {
       groupTrigger: string
     }
     policy: ActorPolicyConfig
+    context: ActorContextConfig
   }
 }
 
@@ -188,13 +202,16 @@ export interface ActivityEvent {
 
 export interface LogEntry {
   id: string
+  seqId?: number
   timestamp: string
+  rawTimestamp?: string
   level: LogLevel
   channel: LogChannel
   logger: string
   message: string
   detail?: string
   turnId?: string
+  runtimeId?: string | null
 }
 
 export interface TracePhaseStep {
@@ -204,12 +221,24 @@ export interface TracePhaseStep {
   summary: string
   latencyMs: number
   status: 'ok' | 'error'
+  usageLabel?: string
+  usageSource?: 'reported' | 'estimated' | 'unknown'
+}
+
+export interface TurnUsageSummary {
+  kind: 'reported' | 'subtotal' | 'estimated' | 'unknown'
+  reportedTokens: number | null
+  estimatedTotalTokens: number | null
+  complete: boolean
+  recordsComplete: boolean
 }
 
 export interface TurnTrace {
   id: string
   turnId: string
+  runtimeId?: string | null
   startedAt: string
+  rawStartedAt?: string
   conversation: string
   triggerSummary: string
   modelAlias: string
@@ -219,10 +248,11 @@ export interface TurnTrace {
   durationMs: number
   ttftMs: number
   usage: {
-    inputTokens: number
-    outputTokens: number
-    totalTokens: number
+    inputTokens: number | null
+    outputTokens: number | null
+    totalTokens: number | null
   }
+  turnUsage?: TurnUsageSummary
   finishReason: string
   rawRequestPayload: {
     model: string

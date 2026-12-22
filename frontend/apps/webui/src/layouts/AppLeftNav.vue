@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {
   Blocks,
-  Cable,
-  Cpu,
+  Layers,
+  Link2,
   LockKeyhole,
   LogOut,
   PanelLeftClose,
@@ -85,8 +85,7 @@ const logItems: Array<{ id: 'all' | LogChannel; label: string }> = [
 
 const settingsItems: Array<{ id: SettingsSubSection; label: string }> = [
   { id: 'security', label: '安全与认证' },
-  { id: 'limits', label: '运行限制' },
-  { id: 'application', label: '服务状态' },
+  { id: 'application', label: '显示与服务' },
 ]
 
 const pluginItems: Array<{ id: PluginFilter; label: string }> = [
@@ -104,6 +103,11 @@ const studioItems: Array<{ id: StudioSection; label: string }> = [
 
 function selectActorProfile() {
   store.selectActorProfile()
+  if (props.section !== 'actor') emit('navigate', 'actor')
+}
+
+function selectActorContext() {
+  store.selectActorContext()
   if (props.section !== 'actor') emit('navigate', 'actor')
 }
 
@@ -203,6 +207,25 @@ async function openLogin() {
                   </span>
                 </button>
 
+                <button
+                  type="button"
+                  class="lunia-press lunia-nav-secondary flex h-[34px] w-full items-center justify-between rounded-[var(--radius-sm)] pr-3 pl-9 text-left text-[length:var(--font-size-nav-2)]"
+                  :class="
+                    store.activeActorMode === 'context'
+                      ? 'bg-[var(--surface-app)] text-[var(--accent-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-app)]/80 hover:text-[var(--text-primary)]'
+                  "
+                  @click="selectActorContext"
+                >
+                  <span class="truncate">上下文</span>
+                  <span
+                    v-if="store.dirtyConfigSections.has('actor_context')"
+                    class="text-[length:var(--font-size-micro)] font-medium text-[var(--accent-primary)]"
+                  >
+                    •
+                  </span>
+                </button>
+
                 <div class="px-9 pt-1.5 pb-0.5 text-[length:var(--font-size-micro)] text-[var(--text-subtle)]">
                   提示词
                 </div>
@@ -245,7 +268,7 @@ async function openLogin() {
             "
             @click="emit('navigate', 'models')"
           >
-            <Cpu class="h-[var(--icon-md)] w-[var(--icon-md)] shrink-0" :stroke-width="1.8" />
+            <Layers class="h-[var(--icon-md)] w-[var(--icon-md)] shrink-0" :stroke-width="1.8" />
             <span>模型服务</span>
             <span
               v-if="store.hasModelsDirty"
@@ -296,7 +319,7 @@ async function openLogin() {
             "
             @click="emit('navigate', 'platforms')"
           >
-            <Cable class="h-[var(--icon-md)] w-[var(--icon-md)] shrink-0" :stroke-width="1.8" />
+            <Link2 class="h-[var(--icon-md)] w-[var(--icon-md)] shrink-0" :stroke-width="1.8" />
             <span>平台接入</span>
             <span
               v-if="store.hasPlatformsDirty"
@@ -389,7 +412,7 @@ async function openLogin() {
             <Settings class="h-[var(--icon-md)] w-[var(--icon-md)] shrink-0" :stroke-width="1.8" />
             <span>设置</span>
             <span
-              v-if="store.hasSettingsLimitsDirty"
+              v-if="store.hasSettingsApplicationDirty"
               class="ml-auto font-sans text-[length:var(--font-size-micro)] font-medium text-[var(--accent-primary)]"
             >
               已改
@@ -413,7 +436,7 @@ async function openLogin() {
                 >
                   <span class="truncate">{{ item.label }}</span>
                   <span
-                    v-if="item.id === 'limits' && store.hasSettingsLimitsDirty"
+                    v-if="item.id === 'application' && store.hasSettingsApplicationDirty"
                     class="text-[length:var(--font-size-micro)] font-medium text-[var(--accent-primary)]"
                   >
                     •

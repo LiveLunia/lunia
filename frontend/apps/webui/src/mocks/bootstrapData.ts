@@ -69,24 +69,30 @@ export const INITIAL_CONFIG: LuniaConfig = {
         alias: 'chat',
         provider: 'deepseek',
         modelId: 'deepseek-chat',
+        contextWindow: 65536,
         generation: { temperature: 0.85, max_tokens: 1024, reasoning_effort: null },
       },
       {
         alias: 'tool',
         provider: 'deepseek',
         modelId: 'deepseek-chat',
+        contextWindow: 65536,
         generation: { temperature: 0.2, max_tokens: 2048, reasoning_effort: null },
       },
       {
         alias: 'vision',
         provider: 'openrouter',
         modelId: 'google/gemini-2.5-flash',
+        contextWindow: null,
         generation: { temperature: 0.4, max_tokens: 512, reasoning_effort: null },
       },
     ],
   },
   harness: {
     maxTurns: 20,
+  },
+  application: {
+    displayTimezone: 'UTC',
   },
   actor: {
     id: 'columbula',
@@ -102,6 +108,12 @@ export const INITIAL_CONFIG: LuniaConfig = {
       private: {},
       ignorePrefixes: [],
       ignorePatterns: [],
+    },
+    context: {
+      tokenBudget: 16384,
+      trimTurns: 2,
+      timeGapMinutes: 30,
+      timezone: 'UTC',
     },
   },
 }

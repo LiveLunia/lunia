@@ -50,10 +50,10 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
   const isPromptView = sec === 'actor' && store.activeActorMode === 'prompts'
   const isConfigView =
-    (sec === 'actor' && store.activeActorMode === 'profile') ||
+    (sec === 'actor' && (store.activeActorMode === 'profile' || store.activeActorMode === 'context')) ||
     sec === 'models' ||
     sec === 'platforms' ||
-    (sec === 'settings' && store.activeSettingsTab === 'limits')
+    (sec === 'settings' && store.activeSettingsTab === 'application')
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
