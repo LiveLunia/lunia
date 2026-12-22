@@ -1383,6 +1383,21 @@ def test_adapter_and_actor_policy(runtime_config, monkeypatch):
         rt.dispatcher.subscribe("chat.message", lambda e: seen.append(e))
 
         async def receive(client):
+            assert (
+                rt.adapter.on_event(
+                    dict(
+                        self_id=1,
+                        time=123,
+                        post_type="notice",
+                        notice_type="group_recall",
+                        operator_id=2,
+                        user_id=2,
+                        group_id=12,
+                        message_id=42,
+                    )
+                )
+                is None
+            )
             for i, (gid, text) in enumerate(
                 [
                     (12, "outside"),

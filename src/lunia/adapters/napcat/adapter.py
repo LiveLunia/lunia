@@ -116,9 +116,17 @@ class NapCatAdapter:
             logger.warning("NapCat 上报解析失败，已跳过")
             return
 
-        if event is None or (
-            not isinstance(event, RecallEvent)
-            and not self._filter.allows(event.conversation_type, event.conversation_id)
+        if event is None:
+            return
+        # 无对端的自身私聊撤回由消息 Provider 根据原始回执确认实际会话。
+        unresolved = (
+            isinstance(event, RecallEvent)
+            and event.conversation_type == "private"
+            and not event.conversation_id
+            and event.actor_id == event.account_id
+        )
+        if not unresolved and not self._filter.allows(
+            event.conversation_type, event.conversation_id
         ):
             return
 

@@ -154,7 +154,9 @@ class NapCatMessageProvider:
         if original is None:
             return None
         scope = ConversationKey.of(original)
-        if event.conversation_id and event.conversation_id != scope.conversation_id:
+        if not self._allowed(scope) or (
+            event.conversation_id and event.conversation_id != scope.conversation_id
+        ):
             return None
         self._private_sent.pop(MessageKey.of(original), None)
         return scope
