@@ -255,3 +255,28 @@ def test_fixed_identity_and_template_restore(tmp_path):
             encoding="utf8",
         )
         assert c.get("config").json()["code"] == "actor_id_locked"
+
+
+def test_policy_legacy_and_omitted_fields(tmp_path):
+    with api(tmp_path) as c:
+        s = c.get("config").json()
+        assert s["legacy_filter"]
+        cfg = s["config"]
+        cfg["napcat"].update(
+            account_id="1", event_filter={"groups": ["10"], "private": []}
+        )
+        cfg["actor"]["policy"] = {"ignore_patterns": ["("], "groups": {"10": "listen"}}
+        body = {"config": cfg, "revision": s["revision"]}
+        r = c.post("config/validate", json=body)
+        assert r.status_code == 422 and "invalid_pattern" in r.text
+        cfg["actor"]["policy"]["ignore_patterns"] = ["^!"]
+        s = c.put("config", json=body).raise_for_status().json()
+        assert not s["legacy_filter"]
+        for k in ("account_id", "event_filter"):
+            del cfg["napcat"][k]
+        del cfg["actor"]["policy"]
+        body["revision"] = s["revision"]
+        s = c.put("config", json=body).raise_for_status().json()
+        assert s["config"]["actor"]["policy"]["groups"] == {"10": "listen"}
+        assert s["config"]["napcat"]["event_filter"]["private"] == []
+        assert s["config"]["napcat"]["account_id"] == "1"

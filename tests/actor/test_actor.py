@@ -560,7 +560,7 @@ def feedback(message_id: str, text: str) -> SendMessageResult:
         actor_id=PRIVATE.account_id,
         payload=MessagePayload(message_id, (TextSegment(text),)),
     )
-    return SendMessageResult(message_id, EventEnvelope(event, ADAPTER))
+    return SendMessageResult(message_id, EventEnvelope(event, ADAPTER, lunia_sent=True))
 
 
 def receipt(result: SendMessageResult) -> EventEnvelope:
@@ -1555,7 +1555,7 @@ def test_context_indices_follow_visible_window(history):
                 actor_id="1" if own else "7",
                 payload=MessagePayload("42", segments),
             )
-            await history.append(EventEnvelope(event, ADAPTER))
+            await history.append(EventEnvelope(event, ADAPTER, lunia_sent=own))
 
         await append(TextSegment("[图片]"), a, b, a, ImageSegment(None, None))
         await append(TextSegment("收到"), own=True)
@@ -1621,7 +1621,7 @@ def test_context_trims_and_restores_complete_rounds(history: HistoryStore) -> No
         context = Context(max_turns=1)
         own = replace(GROUP, actor_id="1")
         events = [
-            EventEnvelope(event, ADAPTER)
+            EventEnvelope(event, ADAPTER, lunia_sent=event is own)
             for event in (
                 GROUP,
                 own,
@@ -1968,7 +1968,7 @@ def test_concurrent_triggers_and_duplicate_feedback(actor_stack, history, monkey
         assert requests[0][0].content[0].text.count("[m2]") == 3
         assert all(m.role == "user" for m in requests[-1])
         assert len(await history.recent()) == 4
-        await run_turn(actor, EventEnvelope(own, ADAPTER))
+        await run_turn(actor, EventEnvelope(own, ADAPTER, lunia_sent=True))
         await run_turn(actor, EventEnvelope(own, ADAPTER))
         await run_turn(actor, EventEnvelope(GROUP, ADAPTER))
         last = harness.generate.await_args.args[0]
@@ -2919,7 +2919,7 @@ def test_trimmed_image_trigger_cannot_crash_response_worker(actor_stack, history
             ADAPTER,
         )
         await actor.handle(trigger)
-        # 排队时同账号人工发言和普通群消息令原触发退出可见窗口。
+        # 排队时已确认的角色消息和普通群消息令原触发退出可见窗口。
         for mid, sender in (("71", "1"), ("72", "7"), ("73", "1")):
             await actor.handle(
                 EventEnvelope(
@@ -2929,6 +2929,7 @@ def test_trimmed_image_trigger_cannot_crash_response_worker(actor_stack, history
                         payload=MessagePayload(mid, (TextSegment("普通消息"),)),
                     ),
                     ADAPTER,
+                    lunia_sent=sender == "1",
                 )
             )
         await actor.handle(EventEnvelope(PRIVATE, ADAPTER))

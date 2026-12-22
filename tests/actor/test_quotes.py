@@ -40,7 +40,7 @@ def message(mid, *segments, own=False):
         123,
         MessagePayload(mid, segments),
     )
-    return EventEnvelope(event, "main")
+    return EventEnvelope(event, "main", lunia_sent=own)
 
 
 def recall(mid):
@@ -158,8 +158,8 @@ def test_nested_history_quote_and_recall(history, monkeypatch):
         await history.append(recall("c"))
         assert (await lookup(KEY, "c", through=cursor)).status == "found"
         third = await context.sync(history, KEY)
-        assert "│ [引用消息已撤回]" in to_text(third[2])
-        assert "去哪里" not in str(third)
+        assert "已撤回" in to_text(third[2])
+        assert "去哪里" in to_text(third[2])
         assert len(await history.recent()) == 9
 
     asyncio.run(scenario())
@@ -286,7 +286,10 @@ def test_recall_projection_survives_restart(history, case, visible):
         original = (
             sent("1", "秘密")
             if case == "own"
-            else message("1", TextSegment("秘密"), own=case == "manual")
+            else replace(
+                message("1", TextSegment("秘密"), own=case == "manual"),
+                lunia_sent=False,
+            )
         )
         await history.append(original)
         context = Context(10)
@@ -297,7 +300,9 @@ def test_recall_projection_survives_restart(history, case, visible):
         if case == "foreign":
             await history.append(replace(sent("2", "别处"), adapter_id="second"))
         if case == "manual":
-            await history.append(message("2", TextSegment("真人"), own=True))
+            await history.append(
+                replace(message("2", TextSegment("真人"), own=True), lunia_sent=False)
+            )
         await history.append(recall("1"))
         if case == "late":
             await append(history, sent("2", "迟到"), recall("1"))

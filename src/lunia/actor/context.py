@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from itertools import chain, groupby
 
+from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
 from lunia.core.events.models import (
     EventEnvelope,
     ForwardSegment,
@@ -29,7 +30,7 @@ class ContextEntry:
 
 
 def _is_self(envelope: EventEnvelope) -> bool:
-    return envelope.event.actor_id == envelope.event.account_id
+    return envelope.is_lunia_message
 
 
 def _format(
@@ -62,8 +63,14 @@ def _format(
 class Context:
     """每段连续自身行为结束一轮；未获回应的外部经历保留在开放轮次。"""
 
-    def __init__(self, max_turns: int, quotes: QuoteConfig = DEFAULT_QUOTES) -> None:
+    def __init__(
+        self,
+        max_turns: int,
+        quotes: QuoteConfig = DEFAULT_QUOTES,
+        policy: ActorPolicy = DEFAULT_POLICY,
+    ) -> None:
         self.config = quotes
+        self.policy = policy
         self.replies: Replies = {}
         self.recalls: RecallPolicy | None = None
         self.key: ConversationKey | None = None
@@ -99,6 +106,7 @@ class Context:
             chain.from_iterable(entry.events for entry in self.entries),
             self.config,
             self.recalls,
+            self.policy,
         )
 
     async def detached_description(self, history: HistoryStore, rid: str) -> str | None:
@@ -189,7 +197,11 @@ class Context:
             rows = await history.conversation(key, after=self._cursor, before=before)
         if rows:
             groups = [entry.events for entry in self.entries]
-            chat = (e for _, e in rows if not isinstance(e.event, ObservationEvent))
+            chat = (
+                e
+                for _, e in rows
+                if not isinstance(e.event, ObservationEvent) and self.policy.accepts(e)
+            )
             groups.extend(list(group) for _, group in groupby(chat, _is_self))
             # TODO: 改用 Token 预算，仍按完整轮次裁剪。
             ends = [
@@ -228,6 +240,7 @@ class Context:
                 chain.from_iterable(groups),
                 self.config,
                 recalls,
+                self.policy,
             )
             replies = await reader.expand(self.replies, (e for _, e in rows))
             identities = list(keys.values())

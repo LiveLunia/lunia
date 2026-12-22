@@ -3,6 +3,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
+from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
 from lunia.core.events.models import (
     AtSegment,
     EventEnvelope,
@@ -99,8 +100,10 @@ class QuoteReader:
         visible: Iterable[EventEnvelope],
         config: QuoteConfig,
         recalls: RecallPolicy,
+        policy: ActorPolicy = DEFAULT_POLICY,
     ) -> None:
         self.history = history
+        self.policy = policy
         self.key = key
         self.through = through
         self.config = config
@@ -142,6 +145,8 @@ class QuoteReader:
                     self.key, key.message_id, through=cutoff - 1, body=fetch
                 )
                 self._cache[slot] = result
+        if result.envelope and not self.policy.accepts(result.envelope):
+            return MessageLookup("missing")
         if visible and result.status == "found" and body:
             return MessageLookup("found", visible)
         return result
@@ -283,6 +288,7 @@ class RemoteQuotes:
     providers: Mapping[str, AdapterProviders]
     resources: ResourceStore | None
     names: UserNameResolver | None = None
+    policy: ActorPolicy = ActorPolicy()
 
     async def fetch(
         self, key: MessageKey, anchor: str, history: HistoryStore
@@ -313,6 +319,9 @@ class RemoteQuotes:
             return None
         if (
             not isinstance(event, MessageEvent)
+            or self.policy.ignores(event.payload.segments)
+            or self.policy.mode(scope.conversation_type, scope.conversation_id)
+            == "blocked"
             or event.platform != source.event.platform
             or event.account_id != scope.account_id
             or event.conversation_type != scope.conversation_type

@@ -10,10 +10,12 @@ from threading import RLock
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from lunia.actor.policy import ActorPolicy
+from lunia.adapters.napcat.filter import EventFilter, QQId
 from lunia.config import ConfigError, _url, parse_config, pin_actor_id
 from lunia.local import (
     PROMPTS,
@@ -57,6 +59,8 @@ class LLM(Fields):
 
 
 class NapCat(Fields):
+    account_id: QQId | None = None
+    event_filter: EventFilter | None = None
     adapter_id: str
     url: str
 
@@ -67,6 +71,7 @@ class ResponsePolicy(Fields):
 
 
 class Actor(Fields):
+    policy: ActorPolicy = Field(default_factory=ActorPolicy)
     id: str
     name: str
     chat_model: str
@@ -108,6 +113,7 @@ class SecretState(BaseModel):
 
 
 class Snapshot(Update):
+    legacy_filter: bool
     actor_id_locked: bool
     secrets: dict[str, SecretState]
     restart_required: bool
@@ -220,6 +226,10 @@ def editing():
         ) as exc:
             message = "请检查 YAML、模型引用和提示词"
             if isinstance(exc, ConfigError):
+                if str(exc).startswith("actor.policy.ignore_patterns"):
+                    raise AuthError(
+                        422, "invalid_pattern", "角色过滤正则表达式无效"
+                    ) from None
                 message = str(exc).split(" ")[0] + " 配置无效"
             raise AuthError(422, "invalid_config", message) from None
         except OSError, subprocess.SubprocessError:
@@ -271,6 +281,7 @@ class Settings:
         }
         self.check(rev)
         return Snapshot(
+            legacy_filter=config.napcat.event_filter is None,
             actor_id_locked=self.path.exists() or Home(self.root).actor_id.exists(),
             revision=rev,
             config=config,
@@ -307,7 +318,19 @@ class Settings:
         ) and body.config.actor.id != doc["actor"]["id"]:
             raise AuthError(409, "actor_id_locked", "角色 ID 已固定，只可修改显示名称")
         changes = body.config.model_dump()
-        if select(NapCat, doc["napcat"]) != changes["napcat"]:
+        for key in ("event_filter", "account_id"):
+            if key not in body.config.napcat.model_fields_set:
+                changes["napcat"].pop(key)
+        if "policy" not in body.config.actor.model_fields_set:
+            changes["actor"].pop("policy")
+        elif "policy" in doc["actor"]:
+            for key in ("groups", "private"):
+                for cid in list(doc["actor"]["policy"].get(key, {})):
+                    if cid not in changes["actor"]["policy"][key]:
+                        del doc["actor"]["policy"][key][cid]
+        if any(
+            doc["napcat"].get(k) != changes["napcat"][k] for k in ("adapter_id", "url")
+        ):
             doc["napcat"].pop("token_env", None)
         for group in ("providers", "models"):
             old = doc["llm"][group]

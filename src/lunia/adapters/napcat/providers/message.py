@@ -43,9 +43,11 @@ class NapCatMessageProvider:
         *,
         adapter_id: str | None = None,
         account: Callable[[], str | None] = lambda: None,
+        allowed: Callable[[ConversationKey], bool] = lambda _: True,
         publish: Callable[[EventEnvelope], bool] | None = None,
     ) -> None:
         self._api = api
+        self._allowed = allowed
         self._on_message_sent = on_message_sent
         self._adapter_id = adapter_id
         self._account = account
@@ -222,6 +224,7 @@ class NapCatMessageProvider:
         if (
             not self._adapter_id
             or key.adapter_id != self._adapter_id
+            or not self._allowed(key)
             or self._account() != key.account_id
             or not forward_id
             or len(forward_id) > 512
@@ -323,6 +326,7 @@ class NapCatMessageProvider:
             not self._adapter_id
             or key.adapter_id != self._adapter_id
             or key.conversation_type not in ("private", "group")
+            or not self._allowed(key)
             or not message_id.isascii()
             or not message_id.isdecimal()
             or not key.account_id.isdecimal()
@@ -331,7 +335,8 @@ class NapCatMessageProvider:
             return None
         response = await self._api.message.get_msg(message_id, timeout=3.0)
         if (
-            response.get("status") != "ok"
+            not self._allowed(key)
+            or response.get("status") != "ok"
             or type(response.get("retcode")) is not int
             or response["retcode"] != 0
         ):
@@ -390,7 +395,7 @@ class NapCatMessageProvider:
         if conversation_type not in ("group", "private"):
             raise ValueError(f"不支持的会话类型: {conversation_type}")
         scope = self._scope(conversation_type, conversation_id)
-        if not account_id or scope.account_id != account_id:
+        if not self._allowed(scope) or not account_id or scope.account_id != account_id:
             raise ActionRejectedError("发送账号已变更或未确认")
         wire, submitted = await encode_message(scope, segments, self._resources)
         if self._account() != (scope.account_id or None):
@@ -467,7 +472,11 @@ class NapCatMessageProvider:
         *,
         account_id: str,
     ) -> None:
-        if not account_id or self._account() != account_id:
+        if (
+            not self._allowed(self._scope(conversation_type, conversation_id))
+            or not account_id
+            or self._account() != account_id
+        ):
             raise ActionRejectedError("戳一戳账号已变更或未确认")
         if conversation_type == "group":
             response = await self._api.message.send_poke(

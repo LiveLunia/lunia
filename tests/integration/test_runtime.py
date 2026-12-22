@@ -1360,3 +1360,98 @@ def test_interrupt_during_cleanup_does_not_cancel_close(runtime_config, monkeypa
         assert asyncio.all_tasks() == {asyncio.current_task()}
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_adapter_and_actor_policy(runtime_config, monkeypatch):
+    from lunia.actor.policy import ActorPolicy
+    from lunia.adapters.napcat.filter import EventFilter
+
+    actor = replace(
+        runtime_config.actor,
+        policy=ActorPolicy(
+            groups={"10": "listen", "11": "blocked"},
+            ignore_prefixes=["/"],
+            ignore_patterns=["^!"],
+        ),
+    )
+    napcat = replace(
+        runtime_config.napcat,
+        account_id="1",
+        event_filter=EventFilter(groups=["10", "11"], private=[]),
+    )
+
+    async def scenario():
+        rt = Runtime(replace(runtime_config, actor=actor, napcat=napcat))
+        seen = []
+        rt.dispatcher.subscribe("chat.message", lambda e: seen.append(e))
+
+        async def receive(client):
+            for i, (gid, text) in enumerate(
+                [
+                    (12, "outside"),
+                    (11, "blocked"),
+                    (10, "/bot"),
+                    (10, "!cmd"),
+                    (10, "Pigeon"),
+                ]
+            ):
+                rt.adapter.on_event(
+                    dict(
+                        self_id=1,
+                        user_id=2,
+                        time=123,
+                        post_type="message",
+                        group_id=gid,
+                        message_id=42 + i,
+                        message=[{"type": "text", "data": {"text": text}}]
+                        + (
+                            [{"type": "image", "data": {"file": "a.jpg"}}]
+                            if i < 4
+                            else []
+                        ),
+                    )
+                )
+            rt.adapter.on_event(
+                dict(
+                    self_id=1,
+                    user_id=2,
+                    time=123,
+                    group_id=10,
+                    post_type="notice",
+                    notice_type="notify",
+                    sub_type="poke",
+                    target_id=1,
+                    sender_id=2,
+                )
+            )
+            assert (
+                rt.adapter.on_event(
+                    dict(
+                        self_id=9,
+                        user_id=2,
+                        time=123,
+                        group_id=10,
+                        post_type="message",
+                        message_id=90,
+                        message=[],
+                    )
+                )
+                is None
+            )
+
+        monkeypatch.setattr(NapCatClient, "run", receive)
+        await asyncio.wait_for(rt.run(), 5)
+        assert len(seen) == 4
+        await rt.history.start()
+        try:
+            rows = await rt.history.recent()
+            assert sorted(r.event.kind for r in rows) == ["chat.message", "chat.poke"]
+            assert not any(rt.actor._should_respond(r) for r in rows)
+        finally:
+            await rt.history.close()
+        async with aiosqlite.connect(
+            "data/actors/offline-actor/resources/resources.db"
+        ) as db:
+            assert await db.execute_fetchall("SELECT count(*) FROM resources") == [(0,)]
+
+    asyncio.run(scenario())

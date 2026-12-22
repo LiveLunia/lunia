@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from itertools import chain
 from typing import Literal
 
-from lunia.core.events.models import EventEnvelope, MessageEvent, ObservationEvent
+from lunia.core.events.models import EventEnvelope, ObservationEvent
 from lunia.core.history.store import HISTORY_FAILURES, ConversationKey, HistoryStore
 from lunia.llm.models import Message, TextPart
 from lunia.logging import conversation, get_logger, trace, turn
@@ -134,7 +134,7 @@ class ResponseLoop:
                 through = await self._history.cursor()
             context = self._contexts.get(key)
             if context is None:
-                context = Context(self._max_turns, self._quotes)
+                context = Context(self._max_turns, self._quotes, self._remote.policy)
             try:
                 messages = await context.sync(
                     self._history, key, trigger=envelope.event_id, through=through
@@ -165,6 +165,7 @@ class ResponseLoop:
                 providers.message if providers else None,
                 self._remote.resources,
                 self._forwards,
+                self._remote.policy,
             )
             try:
                 await self._respond_to(
@@ -309,7 +310,7 @@ class ResponseLoop:
         event = saved.event
         if isinstance(event, ObservationEvent):
             pending.discard(("observation", saved.event_id))
-        elif isinstance(event, MessageEvent) and event.actor_id == event.account_id:
+        elif saved.is_lunia_message:
             pending.discard(("speech", saved.event_id))
 
     async def _confirm_feedback(self, key: ConversationKey, pending: Feedback) -> None:

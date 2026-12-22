@@ -267,7 +267,7 @@ class Generation:
                 sent.feedback is not None
                 and isinstance(sent.feedback.event, MessageEvent)
                 and ConversationKey.of(sent.feedback) == targets.key
-                and sent.feedback.event.actor_id == targets.key.account_id
+                and sent.feedback.is_lunia_message
                 and sent.message_id
                 and sent.message_id == sent.feedback.event.payload.message_id
             ):

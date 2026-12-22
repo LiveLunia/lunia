@@ -9,6 +9,7 @@ from lunia.core.events.models import (
     MessageEvent,
     MessagePayload,
     MessageSegment,
+    RecallEvent,
     UnknownSegment,
 )
 from lunia.core.history.store import HistoryStore
@@ -18,6 +19,7 @@ from lunia.resources.store import ResourceStore
 
 from .api import NapCatAPI
 from .client import NapCatClient
+from .filter import EventFilter
 from .parser import parse_chat
 from .providers import (
     NapCatConversationProvider,
@@ -39,8 +41,12 @@ class NapCatAdapter:
         bus: EventBus,
         url: str,
         token: str,
+        account_id: str | None = None,
+        event_filter: EventFilter | None = None,
     ) -> None:
         self.adapter_id = adapter_id
+        self._expected = account_id
+        self._filter = event_filter or EventFilter()
         self._account_id: str | None = None
         self._bus = bus
         self._client = NapCatClient(
@@ -56,6 +62,10 @@ class NapCatAdapter:
             adapter_id=adapter_id,
             account=lambda: self._account_id,
             publish=bus.publish,
+            allowed=lambda key: (
+                self._account_id == key.account_id
+                and self._filter.allows(key.conversation_type, key.conversation_id)
+            ),
         )
         group = NapCatGroupProvider(self._api)
         self.providers = AdapterProviders(
@@ -88,15 +98,27 @@ class NapCatAdapter:
                 if self._account_id != str(self_id):
                     logger.warning("忽略登录账号未确认或不匹配的自身私聊撤回")
                     return
-            if type(self_id) is int or isinstance(self_id, str):
-                self._account_id = str(self_id)
+            if type(self_id) not in (int, str) or not str(self_id).strip():
+                return
+            if (self._expected and str(self_id) != self._expected) or (
+                self._account_id
+                and self._account_id != str(self_id)
+                and data.get("post_type") != "meta_event"
+            ):
+                self._reset_account()
+                logger.warning("NapCat 账号不匹配，拒收上报")
+                return
+            self._account_id = str(self_id)
             event = parse_chat(data)
         except Exception:
             # 隔离单条外部上报的解析失败，发布异常由调用方处理。
-            logger.warning("NapCat 上报解析失败，已跳过", exc_info=True)
+            logger.warning("NapCat 上报解析失败，已跳过")
             return
 
-        if event is None:
+        if event is None or (
+            not isinstance(event, RecallEvent)
+            and not self._filter.allows(event.conversation_type, event.conversation_id)
+        ):
             return
 
         if isinstance(event, MessageEvent):

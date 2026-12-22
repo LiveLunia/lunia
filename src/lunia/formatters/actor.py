@@ -110,6 +110,7 @@ def _can_merge(
         and prev.actor_id is not None
         and bool(prev.actor_id.strip())
         and prev.actor_id == curr.actor_id
+        and previous.is_lunia_message == current.is_lunia_message
         and 0 <= current.created_at - previous.created_at < _TIME_GAP_MS
         and (
             _event_time(previous, timezone).date()
@@ -253,7 +254,12 @@ def _format_message_group(
     quotes: Mapping[str, Mapping[int, str]] | None,
     retained: set[str] | None,
 ) -> str:
-    actor = _format_actor_name(group[0].event)
+    first = group[0]
+    actor = (
+        "本账号"
+        if first.event.actor_id == first.event.account_id and not first.is_lunia_message
+        else _format_actor_name(first.event)
+    )
     lines = [f"{actor}:"]
 
     for envelope in group:
@@ -328,7 +334,7 @@ def format_actor_events(
             PerceptionBlock(
                 content="\n\n".join(parts),
                 event_ids=tuple(envelope.event_id for envelope in group),
-                is_self=(event.actor_id == event.account_id),
+                is_self=first.is_lunia_message,
                 message_body=message_body,
             )
         )

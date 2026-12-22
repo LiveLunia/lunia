@@ -166,9 +166,7 @@ def assert_behavior_block(event: PokeEvent | RecallEvent, content: str) -> None:
     after = envelope(message, 2)
     first, middle, last = render([before, behavior, after])
     assert first.event_ids == (before.event_id,)
-    assert middle == PerceptionBlock(
-        content, (behavior.event_id,), event.actor_id == "1"
-    )
+    assert middle == PerceptionBlock(content, (behavior.event_id,), False)
     assert last.event_ids == (after.event_id,)
     assert first.content == HEADER + last.content
 
@@ -187,8 +185,8 @@ def test_multiline_messages_preserve_input_order_and_provenance() -> None:
     events = [
         envelope(multiline, sequence=2),
         envelope(TEXT, sequence=1),
-        envelope(own, 1),
-        envelope(own, 2),
+        replace(envelope(own, 1), lunia_sent=True),
+        replace(envelope(own, 2), lunia_sent=True),
         envelope(TEXT, 3),
     ]
     original = deepcopy(events)
@@ -277,3 +275,11 @@ def test_midnight_uses_supplied_timezone_for_grouping_and_markers() -> None:
         ),
         PerceptionBlock("—— 2026-01-02 00:00 ——\n\n" + BODY, (second.event_id,), False),
     ]
+
+
+def test_manual_account_message_is_not_role_feedback():
+    manual = envelope(replace(TEXT, actor_id="1"))
+    own = replace(envelope(manual.event, 1), lunia_sent=True)
+    a, b = render([manual, own])
+    assert not a.is_self and "本账号" in a.content
+    assert b.is_self

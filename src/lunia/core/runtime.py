@@ -46,7 +46,13 @@ class Runtime:
         self.bus = EventBus(self.dispatcher)
 
         # 创建 NapCat 事件适配器与连接
+        if config.napcat.event_filter is None:
+            logger.warning(
+                "napcat.event_filter 未设置，平台群聊和私聊均不限，回应名单不限制接收"
+            )
         self.adapter = NapCatAdapter(
+            account_id=config.napcat.account_id,
+            event_filter=config.napcat.event_filter,
             adapter_id=config.napcat.adapter_id,
             bus=self.bus,
             url=config.napcat.url,
@@ -100,6 +106,7 @@ class Runtime:
 
         # 创建 Actor
         self.actor = Actor(
+            policy=config.actor.policy,
             identity=ActorIdentity(
                 id=config.actor.id,
                 name=config.actor.name,

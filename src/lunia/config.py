@@ -1,5 +1,6 @@
 import ntpath
 import os
+import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -8,11 +9,14 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import yaml
+from pydantic import TypeAdapter, ValidationError
 from yaml.error import MarkedYAMLError
 
 from lunia.actor.forwards import DEFAULT_FORWARDS, ForwardConfig
 from lunia.actor.pacing import DEFAULT_PACING, PacingConfig
+from lunia.actor.policy import ActorPolicy
 from lunia.actor.quotes import DEFAULT_QUOTES, QuoteConfig
+from lunia.adapters.napcat.filter import EventFilter, QQId
 from lunia.harness.injection import resolve_injections
 from lunia.harness.models import PromptInjection
 from lunia.llm.config import ModelConfig, ProviderConfig
@@ -66,6 +70,8 @@ class NapCatConfig:
     adapter_id: str
     url: str
     token: str = field(repr=False)
+    account_id: str | None = None
+    event_filter: EventFilter | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +90,7 @@ class ActorConfig:
     pacing: PacingConfig = DEFAULT_PACING
     quotes: QuoteConfig = DEFAULT_QUOTES
     forwards: ForwardConfig = DEFAULT_FORWARDS
+    policy: ActorPolicy = field(default_factory=ActorPolicy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,8 +379,25 @@ def parse_config(
 
     actor_id = _text(actor.get("id"), "actor.id")
     history_path(actor_id, Home(directory))
+    try:
+        account = TypeAdapter(QQId | None).validate_python(
+            napcat.get("account_id"), strict=True
+        )
+        filters = TypeAdapter(EventFilter | None).validate_python(
+            napcat.get("event_filter")
+        )
+        policy = ActorPolicy.model_validate(actor.get("policy", {}))
+        _ = policy.patterns
+    except ValidationError as exc:
+        raise ConfigError(
+            "napcat.account_id/event_filter/actor.policy 配置无效"
+        ) from exc
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ConfigError("actor.policy.ignore_patterns 正则表达式无效") from exc
     return RuntimeConfig(
         napcat=NapCatConfig(
+            account_id=account,
+            event_filter=filters,
             adapter_id=adapter_id,
             url=target,
             token="validation"
@@ -385,6 +409,7 @@ def parse_config(
         models=models,
         max_turns=_positive_int(harness.get("max_turns"), "harness.max_turns"),
         actor=ActorConfig(
+            policy=policy,
             id=actor_id,
             name=_text(actor.get("name"), "actor.name"),
             system_prompt=system,

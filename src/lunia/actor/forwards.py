@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 
+from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
 from lunia.core.events.models import (
     ForwardSegment,
     ImageSegment,
@@ -71,8 +72,10 @@ class TurnForwards:
         provider: MessageProvider | None,
         store: ResourceStore | None,
         config: ForwardConfig = DEFAULT_FORWARDS,
+        policy: ActorPolicy = DEFAULT_POLICY,
     ):
         self.provider = provider
+        self.policy = policy
         self.store = store
         self.config = config
         self.resources = context.resources
@@ -156,6 +159,8 @@ class TurnForwards:
                 return "内容过长"
         nodes = []
         for i, node in enumerate(result):
+            if self.policy.ignores(node.segments):
+                continue
             base = ResourceOrigin(
                 platform=origin.platform,
                 adapter_id=key.adapter_id,

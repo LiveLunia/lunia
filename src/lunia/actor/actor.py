@@ -3,6 +3,7 @@ from collections.abc import Callable, Mapping
 from traceback import format_tb
 
 from lunia import xmlite
+from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import (
@@ -73,8 +74,10 @@ class Actor:
         providers_by_adapter: Mapping[str, AdapterProviders],
         user_resolver: UserNameResolver,
         conversation_resolver: ConversationResolver,
+        policy: ActorPolicy = DEFAULT_POLICY,
     ) -> None:
         self._identity = identity
+        self._policy = policy
         self._state = ActorState()
         self._perception_lock = asyncio.Lock()
         self._system_prompt = system_prompt
@@ -98,7 +101,7 @@ class Actor:
             self._run_turn,
             pacing,
             quotes,
-            RemoteQuotes(providers_by_adapter, resources, user_resolver),
+            RemoteQuotes(providers_by_adapter, resources, user_resolver, policy),
             forwards,
         )
 
@@ -137,6 +140,11 @@ class Actor:
         event = envelope.event
 
         if not isinstance(event, (MessageEvent, PokeEvent)):
+            return False
+        if (
+            self._policy.mode(event.conversation_type, event.conversation_id)
+            != "interact"
+        ):
             return False
         if event.actor_id == event.account_id:
             return False
@@ -193,8 +201,7 @@ class Actor:
         self._state.focus = None
 
     def _should_perceive(self, envelope: EventEnvelope) -> bool:
-        # 当前所有订阅的聊天事件都可感知，触发词和白名单只约束回应。
-        return True
+        return self._policy.accepts(envelope)
 
     async def handle(self, envelope: EventEnvelope) -> bool:
         """只完成感知和登记，不等待响应。"""
