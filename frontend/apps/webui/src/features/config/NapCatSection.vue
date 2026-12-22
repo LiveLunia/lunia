@@ -134,7 +134,7 @@ function undoClear() {
               mono
               autocomplete="off"
               placeholder="输入 NapCat Token（保存后自动清空）"
-              class="!pr-9"
+              class="!pr-10"
               @update:model-value="(val) => store.setSecretReplace(SECRET_KEY, String(val))"
             />
             <button

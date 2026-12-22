@@ -356,7 +356,7 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
                     mono
                     autocomplete="off"
                     placeholder="输入 API Key（保存后自动清空）"
-                    class="!pr-9"
+                    class="!pr-10"
                     @update:model-value="(val) => store.setSecretReplace(secretKey(p.id), String(val))"
                   />
                   <button

@@ -123,13 +123,12 @@ async function openLogin() {
 </script>
 
 <template>
-  <!-- Independent Floating Left Navigation Card (16px radius, natural height, ZERO red dots or count badges) -->
-  <LFloatingPanel as="aside" aria-label="主导航栏" class="w-full p-3 select-none">
+  <!-- Two Independent Stacked Floating Cards: Standalone Character Status Card + Standalone White Navigation Card -->
+  <div class="flex w-full flex-col gap-3 select-none">
     <CharacterStatusCard />
 
-    <div class="my-3 h-px bg-[var(--border-subtle)]" />
-
-    <nav aria-label="工作区导航" class="space-y-1">
+    <LFloatingPanel as="aside" aria-label="主导航栏" class="w-full p-3">
+      <nav aria-label="工作区导航" class="space-y-1">
       <!-- 1. Prompts -->
       <div>
         <button
@@ -385,16 +384,17 @@ async function openLogin() {
         <span class="truncate">{{ auth.isAuthenticated ? '退出登录' : '登录验证' }}</span>
       </button>
 
-      <LTooltip v-if="props.canCollapse" text="收起导航栏">
-        <button
-          type="button"
-          aria-label="收起导航栏"
-          class="lunia-press flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:bg-[var(--surface-app)] hover:text-[var(--text-primary)]"
-          @click="emit('collapse')"
-        >
-          <PanelLeftClose class="h-4 w-4" :stroke-width="1.8" />
-        </button>
-      </LTooltip>
-    </div>
-  </LFloatingPanel>
+        <LTooltip v-if="props.canCollapse" text="收起导航栏">
+          <button
+            type="button"
+            aria-label="收起导航栏"
+            class="lunia-press flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:bg-[var(--surface-app)] hover:text-[var(--text-primary)]"
+            @click="emit('collapse')"
+          >
+            <PanelLeftClose class="h-4 w-4" :stroke-width="1.8" />
+          </button>
+        </LTooltip>
+      </div>
+    </LFloatingPanel>
+  </div>
 </template>

@@ -60,7 +60,7 @@ function onInput(e: Event) {
     :min="min"
     :max="max"
     :step="step"
-    class="w-full rounded-[var(--radius-ctrl)] border bg-[var(--surface-panel)] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-50"
+    class="lunia-input w-full rounded-[var(--radius-ctrl)] border bg-[var(--surface-panel)] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-50"
     :class="[
       size === 'sm'
         ? 'h-[var(--ctrl-sm)] px-2.5 text-[length:var(--font-size-ui)]'
@@ -75,3 +75,33 @@ function onInput(e: Event) {
     @input="onInput"
   />
 </template>
+
+<style scoped>
+/* Keep vendor pseudo-elements in separate rules so each engine applies the ones it supports */
+.lunia-input::-ms-reveal {
+  display: none;
+}
+.lunia-input::-ms-clear {
+  display: none;
+}
+.lunia-input::-webkit-search-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-input::-webkit-search-cancel-button {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-input::-webkit-search-results-button {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-input::-webkit-search-results-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+</style>

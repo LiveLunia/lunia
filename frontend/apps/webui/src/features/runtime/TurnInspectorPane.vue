@@ -112,14 +112,14 @@ function formatConversation(conv: string) {
 <template>
   <div class="flex h-full min-h-0 flex-col bg-[var(--surface-app)]">
     <div class="shrink-0 border-b border-[var(--border-default)] px-4 py-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="lunia-title lunia-heading-tactile text-[length:var(--font-size-nav-2)] text-[var(--text-primary)]">
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="lunia-title lunia-heading-tactile shrink-0 text-[length:var(--font-size-nav-2)] text-[var(--text-primary)]">
             轮次检查
           </span>
           <span
             v-if="trace"
-            class="lunia-ink-tactile font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]"
+            class="lunia-ink-tactile truncate font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]"
           >
             {{ trace.durationMs }}ms
           </span>

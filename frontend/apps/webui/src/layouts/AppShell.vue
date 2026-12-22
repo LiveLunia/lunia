@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, Loader2, PanelLeftOpen, X } from 'lucide-vue-next'
+import { AlertCircle, Loader2, Menu, PanelLeftOpen, X } from 'lucide-vue-next'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
@@ -78,6 +78,9 @@ const toast = useToastStore()
 const inspectorOpen = ref(false)
 const configViewRef = ref<InstanceType<typeof ConfigView> | null>(null)
 const isWideDesktop = ref(typeof window !== 'undefined' ? window.innerWidth >= 1840 : true)
+const canDockRight = ref(typeof window !== 'undefined' ? window.innerWidth >= 1200 : true)
+const isCompactShell = ref(typeof window !== 'undefined' ? window.innerWidth < 900 : false)
+const mobileNavOpen = ref(false)
 const navPeekOpen = ref(false)
 const pureHintVisible = ref(false)
 const graphMountActive = ref(false)
@@ -89,11 +92,22 @@ let graphMountRaf = 0
 let peekCloseTimer = 0
 let pureHintTimer = 0
 let wideMql: MediaQueryList | null = null
+let dockRightMql: MediaQueryList | null = null
+let compactShellMql: MediaQueryList | null = null
 let compactMql: MediaQueryList | null = null
 let studioKeysAttached = false
 
 function onWideMediaChange(e: MediaQueryListEvent) {
   isWideDesktop.value = e.matches
+}
+
+function onDockRightMediaChange(e: MediaQueryListEvent) {
+  canDockRight.value = e.matches
+}
+
+function onCompactShellMediaChange(e: MediaQueryListEvent) {
+  isCompactShell.value = e.matches
+  if (!e.matches) mobileNavOpen.value = false
 }
 
 function onCompactMediaChange(e: MediaQueryListEvent) {
@@ -137,6 +151,19 @@ const showStudioRightPanel = computed(() => {
   return false
 })
 const showAnyRightPanel = computed(() => showWebuiInspector.value || showStudioRightPanel.value)
+const rightPanelDocked = computed(() => !isGraphCanvas.value && canDockRight.value)
+const showRightOverlaySheet = computed(() => !isGraphCanvas.value && showAnyRightPanel.value && !canDockRight.value)
+const showCompactLeftDrawer = computed(() => !isGraphCanvas.value && isCompactShell.value && mobileNavOpen.value)
+
+function closeActiveRightPanel() {
+  if (!isStudio.value && inspectorOpen.value) {
+    inspectorOpen.value = false
+  } else if (section.value === 'studio-lab' && studioLayout.labPreviewOpen) {
+    studioLayout.labPreviewOpen = false
+  } else if (section.value === 'studio-benchmark' && studioLayout.benchmarkDetailOpen) {
+    studioLayout.benchmarkDetailOpen = false
+  }
+}
 
 const SECTION_PATHS: Record<WorkspaceSection, string> = {
   prompts: '/prompts',
@@ -151,6 +178,7 @@ const SECTION_PATHS: Record<WorkspaceSection, string> = {
 
 function go(next: WorkspaceSection) {
   navPeekOpen.value = false
+  mobileNavOpen.value = false
   void router.push(SECTION_PATHS[next])
 }
 
@@ -352,14 +380,12 @@ function onKeydown(e: KeyboardEvent) {
       focusLevel.value = 0
       return
     }
-    if (!isWideDesktop.value && !e.defaultPrevented) {
-      if (!isStudio.value && inspectorOpen.value) {
-        inspectorOpen.value = false
-      } else if (section.value === 'studio-lab' && studioLayout.labPreviewOpen) {
-        studioLayout.labPreviewOpen = false
-      } else if (section.value === 'studio-benchmark' && studioLayout.benchmarkDetailOpen) {
-        studioLayout.benchmarkDetailOpen = false
-      }
+    if (!e.defaultPrevented && showCompactLeftDrawer.value) {
+      mobileNavOpen.value = false
+      return
+    }
+    if (!canDockRight.value && !e.defaultPrevented && showAnyRightPanel.value) {
+      closeActiveRightPanel()
     }
   }
 }
@@ -377,6 +403,12 @@ onMounted(() => {
   wideMql = window.matchMedia('(min-width: 1840px)')
   isWideDesktop.value = wideMql.matches
   wideMql.addEventListener('change', onWideMediaChange)
+  dockRightMql = window.matchMedia('(min-width: 1200px)')
+  canDockRight.value = dockRightMql.matches
+  dockRightMql.addEventListener('change', onDockRightMediaChange)
+  compactShellMql = window.matchMedia('(max-width: 899px)')
+  isCompactShell.value = compactShellMql.matches
+  compactShellMql.addEventListener('change', onCompactShellMediaChange)
   compactMql = window.matchMedia('(max-width: 1023px)')
   compactViewport.value = compactMql.matches
   compactMql.addEventListener('change', onCompactMediaChange)
@@ -394,6 +426,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
   wideMql?.removeEventListener('change', onWideMediaChange)
+  dockRightMql?.removeEventListener('change', onDockRightMediaChange)
+  compactShellMql?.removeEventListener('change', onCompactShellMediaChange)
   compactMql?.removeEventListener('change', onCompactMediaChange)
   compactViewport.value = false
   graphCanvasReady.value = false
@@ -404,10 +438,12 @@ onBeforeUnmount(() => {
   <!-- Single Persistent AppShell Root: ONE AppTopBar (#primary) never unmounts across WebUI & Studio switches -->
   <div class="lunia-dot-bg relative flex h-screen w-screen flex-col overflow-hidden text-[var(--text-primary)]">
     <div
+      :data-right-open="!isGraphCanvas && showAnyRightPanel ? 'true' : 'false'"
+      :data-right-mode="rightPanelDocked ? 'docked' : 'sheet'"
       :class="
         isGraphCanvas
           ? 'relative h-full w-full flex-1 overflow-hidden'
-          : 'command-grid mx-auto grid min-h-0 w-full flex-1 grid-rows-[auto_minmax(0,1fr)] gap-y-4 px-5 pt-5 pb-6'
+          : 'command-grid mx-auto grid min-h-0 w-full flex-1 grid-rows-[auto_minmax(0,1fr)] gap-y-4 px-4 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-6'
       "
     >
       <!-- Persistent Top Floating Toolbar (Always mounted FIRST in DOM so #primary Teleport is 100% deterministic) -->
@@ -416,10 +452,32 @@ onBeforeUnmount(() => {
         :class="
           isGraphCanvas
             ? 'pointer-events-none fixed inset-x-0 top-5 z-[var(--z-toolbar)] flex justify-center px-4'
-            : 'col-start-2 row-start-1 flex items-center justify-center'
+            : isCompactShell
+              ? 'col-start-1 row-start-1 flex min-w-0 items-center justify-between gap-2'
+              : 'col-start-2 row-start-1 flex min-w-0 items-center justify-center'
         "
       >
-        <div :class="isGraphCanvas ? 'pointer-events-auto' : ''">
+        <button
+          v-if="!isGraphCanvas && isCompactShell"
+          type="button"
+          aria-label="打开导航栏"
+          :aria-expanded="mobileNavOpen"
+          class="lunia-press inline-flex h-[var(--toolbar-height)] shrink-0 items-center gap-2 rounded-[var(--radius-toolbar)] border border-[var(--border-float)] bg-[var(--surface-panel)] px-3 text-[length:var(--font-size-nav-2)] text-[var(--text-primary)] shadow-[var(--shadow-toolbar)] hover:border-[var(--border-strong)]"
+          @click="mobileNavOpen = !mobileNavOpen"
+        >
+          <Menu class="h-4 w-4 text-[var(--text-secondary)]" :stroke-width="1.9" />
+          <span class="lunia-title hidden text-[length:var(--font-size-nav-2)] text-[var(--accent-primary)] sm:inline">Lunia</span>
+        </button>
+
+        <div
+          :class="
+            isGraphCanvas
+              ? 'pointer-events-auto'
+              : isCompactShell
+                ? 'min-w-0 max-w-full overflow-x-auto py-0.5'
+                : 'min-w-0 max-w-full'
+          "
+        >
           <AppTopBar
             :section="section"
             :inspector-open="showWebuiInspector"
@@ -429,18 +487,26 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <!-- Left Navigation Rail: Centered Grid in Mode A; Left-Edge Floating D1/D2 in Graph Canvas Mode B -->
+      <!-- Left Navigation Rail: In-Flow Column on >=900px; Slide-Over Drawer on <900px; Floating D1/D2 in Graph Canvas -->
       <div
-        v-show="!isGraphCanvas || focusLevel === 0"
+        v-if="!isGraphCanvas && showCompactLeftDrawer"
+        aria-hidden="true"
+        class="fixed inset-0 z-[var(--z-inspector)] bg-[var(--scrim)]"
+        @click="mobileNavOpen = false"
+      />
+      <div
+        v-show="isGraphCanvas ? focusLevel === 0 : !isCompactShell || mobileNavOpen"
         :class="
           isGraphCanvas
             ? 'fixed top-5 left-4 z-[var(--z-panel)]'
-            : 'command-left-rail col-start-1 row-start-2 min-h-0 self-start overflow-y-auto'
+            : isCompactShell
+              ? 'fixed top-4 bottom-5 left-4 z-[calc(var(--z-inspector)+1)] w-[min(228px,calc(100vw-2rem))] overflow-y-auto px-1 py-1'
+              : 'command-left-rail col-start-1 row-start-2 min-h-0 max-h-full self-start overflow-y-auto -mx-3 px-3 -my-2 py-2'
         "
       >
         <div
           v-if="!isGraphCanvas || !effectiveLeftTucked"
-          :class="isGraphCanvas ? 'graph-left-rail max-h-[calc(100vh-110px)] w-[214px] overflow-y-auto' : ''"
+          :class="isGraphCanvas ? 'graph-left-rail max-h-[calc(100vh-110px)] w-[214px] overflow-y-auto -mx-2 px-2 py-1' : ''"
         >
           <AppLeftNav
             :section="section"
@@ -470,7 +536,7 @@ onBeforeUnmount(() => {
           <Transition name="lunia-fade">
             <div
               v-if="navPeekOpen"
-              class="absolute top-[50px] left-0 z-[var(--z-popover)] max-h-[calc(100vh-92px)] w-[214px] overflow-y-auto"
+              class="absolute top-[50px] left-0 z-[var(--z-popover)] max-h-[calc(100vh-92px)] w-[214px] overflow-y-auto -mx-2 px-2 py-1"
               @mouseenter="openNavPeek"
               @mouseleave="scheduleNavPeekClose"
             >
@@ -515,7 +581,12 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Centered Focal Card (WebUI Pages + Studio Lab + Studio Benchmark) -->
-      <LFloatingPanel v-else as="main" class="col-start-2 row-start-2 flex min-h-0 w-full flex-col overflow-hidden">
+      <LFloatingPanel
+        v-else
+        as="main"
+        class="row-start-2 flex min-h-0 min-w-0 w-full flex-col overflow-hidden"
+        :class="isCompactShell ? 'col-start-1' : 'col-start-2'"
+      >
         <PromptsView
           v-if="section === 'prompts'"
           @toggle-inspector="inspectorOpen = !inspectorOpen"
@@ -528,19 +599,28 @@ onBeforeUnmount(() => {
         <StudioBenchmarkView v-else-if="section === 'studio-benchmark' && isMockMode" />
       </LFloatingPanel>
 
-      <!-- Single Symmetric Right Floating Panel (Inline 400px col-start-3 on >=1840px; Overlay 400px Drawer on <1840px) -->
+      <!-- Explicit Scrim for Right Overlay Sheet on narrow viewports (<1200px) so sheet degradation is unmistakable and dismissible -->
+      <div
+        v-if="showRightOverlaySheet"
+        aria-hidden="true"
+        data-right-scrim="true"
+        class="fixed inset-0 z-[var(--z-inspector)] bg-[var(--scrim)]"
+        @click="closeActiveRightPanel"
+      />
+
+      <!-- Right Floating Inspector Panel: In-Flow col-start-3 on >=1200px (ZERO main occlusion); Modal Sheet on <1200px -->
       <div
         v-show="!isGraphCanvas && showAnyRightPanel"
         :class="
-          isWideDesktop
-            ? 'col-start-3 row-start-2 min-h-0 overflow-hidden'
-            : 'fixed top-[80px] right-5 bottom-6 z-[var(--z-inspector)] w-[400px] max-w-[calc(100vw-2.5rem)] overflow-hidden'
+          rightPanelDocked
+            ? 'col-start-3 row-start-2 min-h-0 min-w-0 overflow-hidden'
+            : 'fixed top-[76px] right-4 bottom-5 z-[calc(var(--z-inspector)+1)] w-[min(400px,calc(100vw-2rem))] overflow-hidden sm:top-[80px] sm:right-5 sm:bottom-6'
         "
       >
         <LFloatingPanel
           as="aside"
           surface="app"
-          :elevation="isWideDesktop ? 'card' : 'float'"
+          :elevation="rightPanelDocked ? 'card' : 'float'"
           aria-label="悬浮检查器"
           class="flex h-full w-full flex-col overflow-hidden"
         >
@@ -633,14 +713,17 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Mobile / Compact (<900px): Single-column main card; left nav collapses into drawer */
 .command-grid {
-  max-width: 1280px;
-  grid-template-columns: 204px minmax(0, 1fr);
-  column-gap: 16px;
+  --shell-left-w: 204px;
+  --shell-right-w: clamp(320px, 26vw, 400px);
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
 }
 
 .command-left-rail {
-  width: 204px;
+  width: calc(var(--shell-left-w) + 24px);
 }
 
 .graph-left-rail {
@@ -673,40 +756,72 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (min-width: 1360px) {
+/* Medium (900px..1199px): Left rail + main workspace; right inspector degrades cleanly to modal sheet with scrim */
+@media (min-width: 900px) {
   .command-grid {
-    max-width: 1340px;
-    grid-template-columns: 212px minmax(0, 956px) 96px;
-    column-gap: 18px;
-  }
-
-  .command-left-rail {
-    width: 212px;
+    --shell-left-w: 200px;
+    max-width: 1280px;
+    grid-template-columns: var(--shell-left-w) minmax(0, 1fr);
+    column-gap: 16px;
   }
 }
 
-@media (min-width: 1840px) {
+/* Desktop Docked (1200px..1839px — covers 1080p@150%, 1366, 1440, 1080p@125%, 2.5K@150%):
+   When right inspector opens, allocates an explicit in-flow 3rd column so main card is NEVER occluded */
+@media (min-width: 1200px) {
   .command-grid {
+    --shell-left-w: 204px;
+    --shell-right-w: clamp(320px, 26vw, 400px);
+    max-width: 1320px;
+    grid-template-columns: var(--shell-left-w) minmax(0, 1fr);
+    column-gap: 16px;
+  }
+
+  .command-grid[data-right-open='true'] {
+    max-width: 1760px;
+    grid-template-columns: var(--shell-left-w) minmax(0, 1fr) var(--shell-right-w);
+  }
+}
+
+@media (min-width: 1440px) {
+  .command-grid {
+    --shell-left-w: 212px;
+    --shell-right-w: clamp(360px, 25vw, 400px);
+    max-width: 1340px;
+    column-gap: 18px;
+  }
+
+  .command-grid[data-right-open='true'] {
+    max-width: 1760px;
+    grid-template-columns: var(--shell-left-w) minmax(0, 1fr) var(--shell-right-w);
+  }
+}
+
+/* Wide Desktop (>=1840px): Symmetric 3-column focal centering (toggling inspector never shifts main card) */
+@media (min-width: 1840px) {
+  .command-grid,
+  .command-grid[data-right-open='true'] {
+    --shell-left-w: 218px;
     max-width: 1840px;
     grid-template-columns: 400px minmax(0, 960px) 400px;
     column-gap: 20px;
   }
 
   .command-left-rail {
-    width: 218px;
     justify-self: end;
   }
 }
 
 @media (min-width: 2240px) {
-  .command-grid {
+  .command-grid,
+  .command-grid[data-right-open='true'] {
+    --shell-left-w: 224px;
     max-width: 1920px;
     grid-template-columns: 420px minmax(0, 1000px) 420px;
     column-gap: 22px;
   }
 
   .command-left-rail {
-    width: 224px;
     justify-self: end;
   }
 }

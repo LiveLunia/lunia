@@ -163,7 +163,12 @@ function openRowMenu(e: MouseEvent, entry: LogEntry) {
           </button>
         </div>
 
-        <LSearchInput v-model="store.logQuery" placeholder="过滤日志或 Turn ID…" aria-label="过滤日志" />
+        <LSearchInput
+          v-model="store.logQuery"
+          placeholder="过滤日志或 Turn ID…"
+          aria-label="过滤日志"
+          width-class="w-full max-w-[240px] min-w-[160px] sm:w-56"
+        />
       </div>
 
       <div v-if="!isMockMode && logsReady" class="flex items-center gap-1.5">

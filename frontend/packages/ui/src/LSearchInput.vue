@@ -27,7 +27,7 @@ withDefaults(
       type="search"
       :placeholder="placeholder"
       :aria-label="ariaLabel"
-      class="h-[34px] w-full rounded-[var(--radius-ctrl)] border border-[var(--border-default)] bg-[var(--surface-app)] pr-7 pl-8 text-[length:var(--font-size-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-focus)] focus:bg-[var(--surface-panel)] focus:outline-none"
+      class="lunia-search-input h-[34px] w-full rounded-[var(--radius-ctrl)] border border-[var(--border-default)] bg-[var(--surface-app)] pr-8 pl-8 text-[length:var(--font-size-ui)] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] focus:border-[var(--border-focus)] focus:bg-[var(--surface-panel)] focus:outline-none"
     />
     <button
       v-if="model"
@@ -40,3 +40,35 @@ withDefaults(
     </button>
   </div>
 </template>
+
+<style scoped>
+.lunia-search-input {
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+/* Keep vendor pseudo-elements in separate rules so Chromium/Safari never invalidate the list on unknown ::-ms-* */
+.lunia-search-input::-webkit-search-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-search-input::-webkit-search-cancel-button {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-search-input::-webkit-search-results-button {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-search-input::-webkit-search-results-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lunia-search-input::-ms-clear {
+  display: none;
+}
+</style>

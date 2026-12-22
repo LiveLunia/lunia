@@ -107,12 +107,12 @@ function roleTone(role: AssembledMessage['role']) {
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-[var(--surface-app)]">
-    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] px-4 py-2.5">
-      <div class="flex items-center gap-2">
-        <span class="lunia-title lunia-heading-tactile text-[length:var(--font-size-nav-2)] text-[var(--text-primary)]">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-default)] px-4 py-2.5">
+      <div class="flex min-w-0 items-center gap-2">
+        <span class="lunia-title lunia-heading-tactile shrink-0 text-[length:var(--font-size-nav-2)] text-[var(--text-primary)]">
           上下文预览
         </span>
-        <span class="lunia-ink-tactile font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]">
+        <span class="lunia-ink-tactile truncate font-mono text-[length:var(--font-size-sm)] tabular-nums text-[var(--text-muted)]">
           {{ store.assembledPreview.messages.length }} 段 · {{ store.assembledPreview.totalTokens.toLocaleString() }} tok
         </span>
       </div>

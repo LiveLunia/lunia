@@ -131,12 +131,12 @@ async function onRetryService() {
 <template>
   <LPopover v-model:open="open" side="right" align="start" width-class="w-[308px]">
     <template #trigger>
-      <!-- Concentric 10px Rounded-Rectangle Status Area (Zero Green Dot!) -->
+      <!-- Standalone Floating Character Status Card (Matches nav card width, radius, and elevation; zero green dot) -->
       <button
         type="button"
         aria-label="角色与运行状态"
         :data-runtime-status="isServiceDown ? 'unreachable' : runtime.status"
-        class="lunia-press flex h-[42px] w-full items-center justify-between gap-2 rounded-[var(--radius-status)] border px-3 text-left"
+        class="lunia-press flex min-h-[54px] w-full items-center justify-between gap-2.5 rounded-[var(--radius-card)] border px-4 py-3 text-left shadow-[var(--shadow-card)]"
         :class="statusMeta.boxClass"
       >
         <span class="lunia-title truncate text-[length:var(--font-size-nav-1)]">
