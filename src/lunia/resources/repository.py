@@ -59,7 +59,8 @@ def _key(origin: ResourceOrigin) -> str | None:
         return None
     if origin.forward_parent is not None:
         if (
-            not origin.forward_parent
+            not isinstance(origin.forward_parent, str)
+            or not origin.forward_parent
             or type(origin.forward_node) is not int
             or origin.forward_node < 0
         ):
@@ -73,7 +74,8 @@ def _key(origin: ResourceOrigin) -> str | None:
 
 
 async def _upgrade(db: aiosqlite.Connection, path: Path) -> None:
-    version = (await db.execute_fetchall("PRAGMA user_version"))[0][0]
+    (row,) = await db.execute_fetchall("PRAGMA user_version")
+    version = row[0]
     if version == 1:
         return
     if version:
@@ -82,7 +84,13 @@ async def _upgrade(db: aiosqlite.Connection, path: Path) -> None:
     keys: dict[str, str | None] = {}
     parents: dict[str, tuple[str, ConversationKey]] = {}
     scopes: dict[str, ConversationKey] = {}
-    if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='resources'"):
+    if not await db.execute_fetchall(
+        "SELECT 1 FROM sqlite_master WHERE name='resources'"
+    ):
+        for statement in _SCHEMA.split(";"):
+            if statement.strip():
+                await db.execute(statement)
+    else:
         async with db.execute(
             "SELECT id,origin,segment_index,event_id FROM resources"
         ) as cursor:
@@ -94,7 +102,7 @@ async def _upgrade(db: aiosqlite.Connection, path: Path) -> None:
                         continue
                     keys[rid] = _key(origin)
                     scopes[rid] = origin.scope
-                    if origin.forward_parent:
+                    if isinstance(origin.forward_parent, str) and origin.forward_parent:
                         parents[rid] = (origin.forward_parent, origin.scope)
                 except ValueError, TypeError:
                     continue
@@ -164,7 +172,6 @@ class ResourceRepository:
         db = await aiosqlite.connect(self.path, isolation_level=None)
         try:
             db.row_factory = aiosqlite.Row
-            await db.executescript(_SCHEMA)
             await _upgrade(db, self.path)
             await db.execute("PRAGMA journal_mode=WAL")
         except BaseException:
