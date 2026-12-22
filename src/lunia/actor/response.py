@@ -228,7 +228,9 @@ class ResponseLoop:
                     envelope, context.updates, text if text != previous_read else ""
                 )
                 previous_read = text
-                await vision.inject(messages, context, self._history, label)
+                await vision.inject(
+                    messages, context, self._history, label, self._remote.resources
+                )
             except HISTORY_FAILURES:
                 raise
             except Exception as exc:

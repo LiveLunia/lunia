@@ -119,17 +119,7 @@ class TurnForwards:
         meta = await store.metadata(rid)
         origin = meta.origin
         fid = origin.file_id
-        if (
-            meta.media_type != "forward"
-            or not fid
-            or ConversationKey(
-                origin.adapter_id,
-                origin.account_id or "",
-                origin.conversation_type or "",
-                origin.conversation_id or "",
-            )
-            != key
-        ):
+        if meta.media_type != "forward" or not fid or origin.scope != key:
             return "资源不可用"
         if fid in source.parents:
             return "循环转发"

@@ -27,7 +27,7 @@ json_extract(data, '$.event.account_id'),
 json_extract(data, '$.event.conversation_type'),
 json_extract(data, '$.event.conversation_id')
 """
-_MATCH = f"({_SCOPE}) IS (?, ?, ?, ?)"
+_MATCH = f"({_SCOPE}) IS (?, ?, ?, ?) AND json_extract(data,'$.event.platform') = ?"
 _MESSAGE_ID = "json_extract(data, '$.event.payload.message_id')"
 _RESOURCE_ID = "json_extract(data, '$.event.payload.resource_id')"
 _OBSERVATION = "json_extract(data, '$.event.kind') = 'actor.observation'"
@@ -161,6 +161,7 @@ class HistoryStore:
             key.account_id,
             key.conversation_type,
             key.conversation_id,
+            key.platform,
             message_id,
             through,
             through,
@@ -200,6 +201,7 @@ class HistoryStore:
                 key.account_id,
                 key.conversation_type,
                 key.conversation_id,
+                key.platform,
                 json.dumps(sorted(ids)),
                 through,
             ),
@@ -215,6 +217,7 @@ class HistoryStore:
             key.account_id,
             key.conversation_type,
             key.conversation_id,
+            key.platform,
         )
         rows = await self._require_db().execute_fetchall(
             f"""SELECT
@@ -236,7 +239,7 @@ class HistoryStore:
         rows = list(
             await self._require_db().execute_fetchall(
                 f"""SELECT data FROM events WHERE json_extract(data, '$.adapter_id') = ?
-            AND json_extract(data, '$.event.account_id') = ? AND {_MESSAGE_ID} = ?
+            AND json_extract(data, '$.event.platform') = 'qq' AND json_extract(data, '$.event.account_id') = ? AND {_MESSAGE_ID} = ?
             AND json_extract(data, '$.event.kind') IN ('chat.message', 'chat.recall')
             LIMIT 2""",
                 (adapter_id, account_id, message_id),
@@ -264,6 +267,7 @@ class HistoryStore:
                 key.account_id,
                 key.conversation_type,
                 key.conversation_id,
+                key.platform,
                 message_id,
             ),
         )
@@ -288,6 +292,7 @@ class HistoryStore:
                 key.account_id,
                 key.conversation_type,
                 key.conversation_id,
+                key.platform,
                 through,
                 json.dumps(sorted(resource_ids)),
             ),
@@ -316,6 +321,7 @@ class HistoryStore:
             key.account_id,
             key.conversation_type,
             key.conversation_id,
+            key.platform,
         )
         sql = f"SELECT rowid, data FROM events WHERE {_MATCH}"
         if before is not None:

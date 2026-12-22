@@ -1,10 +1,14 @@
 import json
 import time
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 import aiosqlite
+
+from lunia.core.identity import ConversationKey
+from lunia.logging import get_logger
 
 from .models import ResourceMetadata, ResourceOrigin
 
@@ -38,6 +42,108 @@ def _metadata(row: aiosqlite.Row) -> ResourceMetadata:
     return ResourceMetadata(**fields)
 
 
+def _key(origin: ResourceOrigin) -> str | None:
+    scope = (
+        origin.platform,
+        origin.adapter_id,
+        origin.account_id,
+        origin.conversation_type,
+        origin.conversation_id,
+    )
+    index = origin.segment_index
+    if (
+        not all(isinstance(v, str) and v.strip() for v in scope)
+        or type(index) is not int
+        or index < 0
+    ):
+        return None
+    if origin.forward_parent is not None:
+        if (
+            not origin.forward_parent
+            or type(origin.forward_node) is not int
+            or origin.forward_node < 0
+        ):
+            return None
+        return json.dumps(
+            ("forward", *scope, origin.forward_parent, origin.forward_node, index)
+        )
+    if not isinstance(origin.message_id, str) or not origin.message_id.strip():
+        return None
+    return json.dumps((*scope, origin.message_id, index))
+
+
+async def _upgrade(db: aiosqlite.Connection, path: Path) -> None:
+    version = (await db.execute_fetchall("PRAGMA user_version"))[0][0]
+    if version == 1:
+        return
+    if version:
+        raise ValueError("Unsupported resource database version")
+    await db.execute("BEGIN IMMEDIATE")
+    keys: dict[str, str | None] = {}
+    parents: dict[str, tuple[str, ConversationKey]] = {}
+    scopes: dict[str, ConversationKey] = {}
+    if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE name='resources'"):
+        async with db.execute(
+            "SELECT id,origin,segment_index,event_id FROM resources"
+        ) as cursor:
+            async for rid, raw, index, eid in cursor:
+                keys[rid] = None
+                try:
+                    origin = ResourceOrigin(**json.loads(raw))
+                    if origin.segment_index != index or origin.event_id != eid:
+                        continue
+                    keys[rid] = _key(origin)
+                    scopes[rid] = origin.scope
+                    if origin.forward_parent:
+                        parents[rid] = (origin.forward_parent, origin.scope)
+                except ValueError, TypeError:
+                    continue
+    counts = Counter(keys.values())
+    bad = {rid for rid, k in keys.items() if not k or counts[k] > 1}
+    for rid in parents:
+        seen = set()
+        current = rid
+        while current in parents:
+            parent, scope = parents[current]
+            if parent in seen or parent in bad or scopes.get(parent) != scope:
+                bad.add(rid)
+                break
+            seen.add(parent)
+            current = parent
+    if keys:
+        backup = path.with_name(f"{path.name}.pre-scope-{uuid4().hex}.bak")
+        backup.touch(mode=0o600, exist_ok=False)
+        async with (
+            aiosqlite.connect(path) as source,
+            aiosqlite.connect(backup) as target,
+        ):
+            await source.backup(target)
+    try:
+        await db.execute(
+            "CREATE TABLE resource_quarantine(id TEXT PRIMARY KEY,old_key TEXT,old_event TEXT)"
+        )
+        await db.executemany(
+            "INSERT INTO resource_quarantine SELECT id,message_key,event_id FROM resources WHERE id=?",
+            ((rid,) for rid in bad),
+        )
+        if keys:
+            await db.execute("UPDATE resources SET message_key=NULL")
+            await db.execute(
+                "UPDATE resources SET event_id=NULL WHERE id IN (SELECT id FROM resource_quarantine)"
+            )
+            await db.executemany(
+                "UPDATE resources SET message_key=? WHERE id=?",
+                ((k, rid) for rid, k in keys.items() if rid not in bad),
+            )
+        await db.execute("PRAGMA user_version=1")
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+    if bad:
+        get_logger(__name__).warning("已隔离来源不明或冲突的旧资源 count=%d", len(bad))
+
+
 class ResourceRepository:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -58,8 +164,9 @@ class ResourceRepository:
         db = await aiosqlite.connect(self.path, isolation_level=None)
         try:
             db.row_factory = aiosqlite.Row
-            await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(_SCHEMA)
+            await _upgrade(db, self.path)
+            await db.execute("PRAGMA journal_mode=WAL")
         except BaseException:
             await db.close()
             raise
@@ -79,29 +186,8 @@ class ResourceRepository:
         filename: str | None = None,
         staged: bytes | None = None,
     ) -> ResourceMetadata:
-        identity = (
-            origin.platform,
-            origin.account_id,
-            origin.conversation_type,
-            origin.conversation_id,
-            origin.message_id,
-        )
         index = origin.segment_index
-        message_key = (
-            json.dumps((*identity, index))
-            if all(identity) and index is not None
-            else None
-        )
-        if origin.forward_parent is not None:
-            message_key = json.dumps(
-                (
-                    "forward",
-                    origin.adapter_id,
-                    origin.forward_parent,
-                    origin.forward_node,
-                    index,
-                )
-            )
+        message_key = _key(origin)
         resource_id = f"res_{uuid4().hex}"
         async with self.db.execute(
             """INSERT INTO resources
@@ -133,11 +219,17 @@ class ResourceRepository:
             rows = list(await cursor.fetchall())
         if len(rows) != 1:
             raise ValueError("Conflicting resource identity")
-        return _metadata(rows[0])
+        existing = _metadata(rows[0])
+        if existing.origin.scope != origin.scope or (
+            message_key and _key(existing.origin) != message_key
+        ):
+            raise ValueError("Conflicting resource scope")
+        return existing
 
     async def get(self, resource_id: str) -> ResourceMetadata:
         async with self.db.execute(
-            f"SELECT {_FIELDS} FROM resources WHERE id=?", (resource_id,)
+            f"SELECT {_FIELDS} FROM resources WHERE id=? AND id NOT IN (SELECT id FROM resource_quarantine)",
+            (resource_id,),
         ) as cursor:
             row = await cursor.fetchone()
         if row is None:
@@ -146,7 +238,8 @@ class ResourceRepository:
 
     async def staged_bytes(self, resource_id: str) -> bytes:
         async with self.db.execute(
-            "SELECT staged FROM resources WHERE id=?", (resource_id,)
+            "SELECT staged FROM resources WHERE id=? AND id NOT IN (SELECT id FROM resource_quarantine)",
+            (resource_id,),
         ) as cursor:
             row = await cursor.fetchone()
         if row is None or row[0] is None:
@@ -155,7 +248,7 @@ class ResourceRepository:
 
     async def pending(self, after: int) -> tuple[int, str] | None:
         async with self.db.execute(
-            "SELECT rowid,id FROM resources WHERE status='pending' AND rowid>? ORDER BY rowid LIMIT 1",
+            "SELECT rowid,id FROM resources WHERE status='pending' AND id NOT IN (SELECT id FROM resource_quarantine) AND rowid>? ORDER BY rowid LIMIT 1",
             (after,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -163,7 +256,7 @@ class ResourceRepository:
 
     async def retry_failed(self) -> None:
         await self.db.execute(
-            "UPDATE resources SET status='pending',error=NULL WHERE status='failed' AND source_kind!='unavailable'"
+            "UPDATE resources SET status='pending',error=NULL WHERE status='failed' AND id NOT IN (SELECT id FROM resource_quarantine) AND source_kind!='unavailable'"
         )
 
     async def prepare(self, resource_id: str, size: int, mime_type: str | None) -> None:

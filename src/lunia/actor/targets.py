@@ -52,10 +52,16 @@ class RequestTargets:
         if key.conversation_type in ("group", "private"):
             for event in events:
                 if (
+                    event.platform,
                     event.account_id,
                     event.conversation_type,
                     event.conversation_id,
-                ) != (key.account_id, key.conversation_type, key.conversation_id):
+                ) != (
+                    key.platform,
+                    key.account_id,
+                    key.conversation_type,
+                    key.conversation_id,
+                ):
                     continue
                 for uid, name in display_users(event):
                     if names.setdefault(name, uid) != uid:

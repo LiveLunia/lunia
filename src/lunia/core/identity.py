@@ -9,6 +9,7 @@ class ConversationKey:
     account_id: str
     conversation_type: str
     conversation_id: str
+    platform: str = "qq"
 
     @classmethod
     def of(cls, envelope: EventEnvelope) -> ConversationKey:
@@ -18,6 +19,7 @@ class ConversationKey:
             event.account_id,
             event.conversation_type,
             event.conversation_id,
+            event.platform,
         )
 
 

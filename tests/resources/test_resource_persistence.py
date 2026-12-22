@@ -369,3 +369,55 @@ def test_cancelled_close_waits_for_resource_cleanup(tmp_path, monkeypatch):
         assert all(t.done() for t in store._workers)
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_scope_upgrade_backup_and_quarantine(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "resources.db"
+
+    async def run():
+        repo = ResourceRepository(path)
+        await repo.start()
+        origin = ResourceOrigin("qq", "one", "1", "group", "2", "3", "evt", 0)
+        first = await repo.register(origin, "image", "bytes", staged=b"data")
+        old = await repo.register(
+            replace(origin, event_id="missing", adapter_id=None),
+            "image",
+            "bytes",
+            staged=b"old",
+        )
+        await repo.db.executescript(
+            "DROP TABLE resource_quarantine; PRAGMA user_version=0; UPDATE resources SET message_key=id"
+        )
+        await repo.close()
+        await repo.start()
+        try:
+            with pytest.raises(KeyError):
+                await repo.get(old.id)
+            assert await repo.pending(1) is None
+            assert (
+                await repo.register(replace(origin, event_id="other"), "image", "bytes")
+                == first
+            )
+            assert (
+                await repo.register(
+                    replace(origin, event_id="other", adapter_id="two"),
+                    "image",
+                    "bytes",
+                )
+            ).id != first.id
+            with pytest.raises(ValueError):
+                await repo.register(replace(origin, adapter_id="two"), "image", "bytes")
+        finally:
+            await repo.close()
+        await repo.start()
+        await repo.close()
+        (backup,) = tmp_path.glob("*.bak")
+        with sqlite3.connect(backup) as db:
+            assert db.execute(
+                "SELECT staged FROM resources WHERE id=?", (old.id,)
+            ).fetchone() == (b"old",)
+        db.close()
+
+    asyncio.run(run())

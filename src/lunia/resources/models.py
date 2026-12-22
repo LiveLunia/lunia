@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from lunia.core.identity import ConversationKey
+
 
 @dataclass(frozen=True, slots=True)
 class URLSource:
@@ -45,6 +47,16 @@ class ResourceOrigin:
     path: str | None = None
     forward_parent: str | None = None
     forward_node: int | None = None
+
+    @property
+    def scope(self) -> ConversationKey:
+        return ConversationKey(
+            self.adapter_id,
+            self.account_id or "",
+            self.conversation_type or "",
+            self.conversation_id or "",
+            self.platform or "",
+        )
 
 
 @dataclass(frozen=True, slots=True)

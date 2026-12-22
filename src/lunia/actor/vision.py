@@ -4,6 +4,7 @@ from lunia.core.events.models import EventEnvelope
 from lunia.core.history.store import HistoryStore
 from lunia.llm.models import ImagePart, Message, TextPart
 from lunia.logging import trace
+from lunia.resources.store import ResourceStore
 from lunia.xmlite import Perceive
 
 from .context import Context
@@ -56,6 +57,7 @@ class TurnImages:
         context: Context,
         history: HistoryStore,
         label: str,
+        store: ResourceStore | None = None,
     ) -> None:
         if self.index is None:
             return
@@ -73,6 +75,18 @@ class TurnImages:
         ):
             self.source = None
             self._rid = None
+        if self.source and store is not None:
+            try:
+                origin = (await store.metadata(self.source.resource_id)).origin
+            except KeyError:
+                self.source = None
+            else:
+                if origin.scope != context.key:
+                    self.source = None
+                elif origin.message_id and context.recalls:
+                    await context.recalls.check({origin.message_id})
+                    if origin.message_id in context.recalls.hidden:
+                        self.source = None
         if self.source and self.source.resource_id not in self.images:
             previous = await context.detached_description(
                 history, self.source.resource_id

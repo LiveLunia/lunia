@@ -280,3 +280,24 @@ def test_legacy_conversation_cursor_tracks_insertion_order(tmp_path: Path) -> No
             assert await history.conversation(key, after=next_cursor) == []
 
     asyncio.run(scenario())
+
+
+def test_platform_is_part_of_conversation_identity(tmp_path):
+    async def run():
+        history = HistoryStore(tmp_path / "history.db")
+        await history.start()
+        try:
+            one = _envelope(100)
+            other = replace(_envelope(101), event=replace(one.event, platform="web"))
+            for e in (one, other):
+                await history.append(e)
+            for e in (one, other):
+                key = ConversationKey.of(e)
+                assert (await history.lookup_message(key, "0")).envelope == e
+                assert [row[1] for row in await history.conversation(key, after=0)] == [
+                    e
+                ]
+        finally:
+            await history.close()
+
+    asyncio.run(run())
