@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from lunia.config import ConfigError, _url, parse_config
+from lunia.config import ConfigError, _url, parse_config, pin_actor_id
 from lunia.local import (
     PROMPTS,
     atomic,
@@ -108,6 +108,7 @@ class SecretState(BaseModel):
 
 
 class Snapshot(Update):
+    actor_id_locked: bool
     secrets: dict[str, SecretState]
     restart_required: bool
 
@@ -117,7 +118,13 @@ class PromptChange(Revision):
     content: str
 
 
+class RestorePrompt(Revision):
+    name: Literal["system", "personality", "perception", "xmlite"]
+    confirm: bool
+
+
 class Prompt(BaseModel):
+    default_content: str
     content: str
     source: Literal["inline", "file", "inactive"]
 
@@ -244,6 +251,14 @@ class Settings:
         doc = reader.load(text)
         if doc != yaml.safe_load(text):
             raise ValueError
+        marker = Home(self.root).actor_id
+        if marker.exists():
+            fixed = marker.read_text(encoding="utf8")
+            if self.path.exists() and doc["actor"]["id"] != fixed:
+                raise AuthError(
+                    409, "actor_id_locked", "请在 config.yaml 恢复原有角色 ID"
+                )
+            doc["actor"]["id"] = fixed
         return doc
 
     def snapshot(self, running: bool) -> Snapshot:
@@ -256,7 +271,11 @@ class Settings:
         }
         self.check(rev)
         return Snapshot(
-            revision=rev, config=config, secrets=secrets, restart_required=running
+            actor_id_locked=self.path.exists() or Home(self.root).actor_id.exists(),
+            revision=rev,
+            config=config,
+            secrets=secrets,
+            restart_required=running,
         )
 
     def save(self, revision: str, doc: dict, validate: bool = False) -> None:
@@ -271,11 +290,22 @@ class Settings:
         parse_config(raw, self.root, validate_only=True)
         self.check(revision)
         if not validate:
-            atomic(self.path, text)
+            home = Home(self.root)
+            created = pin_actor_id(home, raw["actor"]["id"])
+            try:
+                atomic(self.path, text)
+            except BaseException:
+                if created:
+                    home.actor_id.unlink(missing_ok=True)
+                raise
 
     def update(self, body: Update, validate: bool = False) -> None:
         self.check(body.revision)
         doc = self.load()
+        if (
+            self.path.exists() or Home(self.root).actor_id.exists()
+        ) and body.config.actor.id != doc["actor"]["id"]:
+            raise AuthError(409, "actor_id_locked", "角色 ID 已固定，只可修改显示名称")
         changes = body.config.model_dump()
         if select(NapCat, doc["napcat"]) != changes["napcat"]:
             doc["napcat"].pop("token_env", None)
@@ -324,9 +354,26 @@ class Settings:
                 if name in ("personality", "perception") and "system_prompt" in actor
                 else "file"
             )
-            items[name] = Prompt(source=source, content=prompt(self.root, actor, name))
+            items[name] = Prompt(
+                source=source,
+                content=prompt(self.root, actor, name),
+                default_content=(TEMPLATES / f"{name}.md").read_text(encoding="utf8"),
+            )
         self.check(revision)
         return Prompts(revision=revision, prompts=items, restart_required=running)
+
+    def restore_prompt(self, body: RestorePrompt) -> None:
+        if not body.confirm:
+            raise AuthError(422, "confirmation_required", "请确认恢复官方模板")
+        self.check(body.revision)
+        slot = self.prompts(False).prompts[body.name]
+        if slot.source == "inactive":
+            raise AuthError(409, "inline_system", "请先迁移内联系统提示词")
+        self.write_prompt(
+            PromptChange(
+                name=body.name, revision=body.revision, content=slot.default_content
+            )
+        )
 
     def write_prompt(self, body: PromptChange) -> None:
         self.check(body.revision)

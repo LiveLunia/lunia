@@ -212,3 +212,46 @@ def test_rebound_provider_cannot_probe_with_old_key(tmp_path):
                 "config/test", json={"revision": rev, "provider": "deepseek"}
             )
             assert response.status_code == 409 and response.json()["code"] == err
+
+
+def test_fixed_identity_and_template_restore(tmp_path):
+    with api(tmp_path) as c:
+        s = c.get("config").json()
+        actor = s["config"]["actor"]
+        assert not s["actor_id_locked"] and (actor["id"], actor["name"]) == (
+            "default",
+            "Lunia",
+        )
+        actor["id"] = "../bad"
+        body = {"revision": s["revision"], "config": s["config"]}
+        assert c.put("config", json=body).status_code == 422
+        actor["id"] = "chosen"
+        s = c.put("config", json=body).raise_for_status().json()
+        assert s["actor_id_locked"]
+        body["revision"] = s["revision"]
+        actor["id"] = "other"
+        for method, url in [(c.put, "config"), (c.post, "config/validate")]:
+            assert method(url, json=body).json()["code"] == "actor_id_locked"
+        actor.update(id="chosen", name="Renamed")
+        c.put("config", json=body).raise_for_status()
+        p = c.get("prompts").json()
+        old = {"revision": p["revision"], "name": "system", "confirm": True}
+        changed = c.put(
+            "prompts",
+            json={"revision": p["revision"], "name": "system", "content": "custom"},
+        ).json()
+        assert c.post("prompts/restore", json=old).status_code == 409
+        old.update(revision=changed["revision"], confirm=False)
+        assert c.post("prompts/restore", json=old).status_code == 422
+        assert c.get("prompts").json()["prompts"]["system"]["content"] == "custom"
+        old["confirm"] = True
+        restored = c.post("prompts/restore", json=old).raise_for_status().json()
+        assert restored["prompts"] == p["prompts"]
+    with api(tmp_path) as c:
+        assert c.get("config").json()["config"]["actor"]["id"] == "chosen"
+        path = tmp_path / "config.yaml"
+        path.write_text(
+            path.read_text(encoding="utf8").replace("id: chosen", "id: moved"),
+            encoding="utf8",
+        )
+        assert c.get("config").json()["code"] == "actor_id_locked"

@@ -22,10 +22,10 @@ harness:
     max_turns: 20
 
 actor:
-    id: "columbula"
-    name: "小鸽子"
+    id: "default"
+    name: "Lunia"
     system_prompt: |
-        你是小鸽子，一个自然可爱的虚拟角色。
+        你是Lunia，一个虚拟角色。
 
     perception_prompt: |
         聊天记录中，—— YYYY-MM-DD HH:MM —— 标出 UTC 日期和时间，—— HH:MM —— 标出同日时间。未重复的日期和环境沿用上文。

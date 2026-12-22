@@ -1,3 +1,4 @@
+import ntpath
 import os
 import sys
 from collections.abc import Mapping
@@ -21,6 +22,41 @@ from lunia.paths import Home
 
 class ConfigError(ValueError):
     """配置加载或校验失败时抛出的启动错误。"""
+
+
+def pin_actor_id(home: Home, actor_id: str) -> bool:
+    """首次保存或启动旧配置时固定单角色工作空间的身份。"""
+    home.data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with home.actor_id.open("x", encoding="utf8") as file:
+            file.write(actor_id)
+        return True
+    except FileExistsError:
+        if home.actor_id.read_text(encoding="utf8") != actor_id:
+            raise ConfigError("actor.id 已固定，请恢复原有 ID") from None
+        return False
+
+
+def history_path(actor_id: str, home: Home) -> Path:
+    if (
+        not isinstance(actor_id, str)
+        or not actor_id.strip()
+        or len(actor_id) > 255
+        or actor_id in (".", "..")
+        or ":" in actor_id
+        or "/" in actor_id
+        or "\\" in actor_id
+        or ntpath.isreserved(actor_id)
+    ):
+        raise ConfigError("actor.id 必须是合法的单级目录名")
+
+    if home.actor_id.exists() and home.actor_id.read_text(encoding="utf8") != actor_id:
+        raise ConfigError("actor.id 已固定，请恢复原有 ID")
+    root = home.actors.resolve()
+    path = root / actor_id / "history.db"
+    if path.resolve() != path:
+        raise ConfigError("actor.id 对应的历史路径不能重定向到其他位置")
+    return path
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +370,8 @@ def parse_config(
         _text(qq, f"{allowlist_path}[{index}]") for index, qq in enumerate(allowlist)
     )
 
+    actor_id = _text(actor.get("id"), "actor.id")
+    history_path(actor_id, Home(directory))
     return RuntimeConfig(
         napcat=NapCatConfig(
             adapter_id=adapter_id,
@@ -347,7 +385,7 @@ def parse_config(
         models=models,
         max_turns=_positive_int(harness.get("max_turns"), "harness.max_turns"),
         actor=ActorConfig(
-            id=_text(actor.get("id"), "actor.id"),
+            id=actor_id,
             name=_text(actor.get("name"), "actor.name"),
             system_prompt=system,
             xmlite_prompt=read("xmlite"),

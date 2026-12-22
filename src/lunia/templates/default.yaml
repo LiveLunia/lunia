@@ -16,8 +16,8 @@ llm:
 harness:
   max_turns: 20
 actor:
-  id: columbula
-  name: 小鸽子
+  id: default
+  name: Lunia
   injections: []
   chat_model: chat
   forwards:

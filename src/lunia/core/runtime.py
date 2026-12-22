@@ -1,11 +1,10 @@
 import asyncio
-import ntpath
 from contextlib import AsyncExitStack
-from pathlib import Path
 
 from lunia.actor.actor import Actor, ActorIdentity
 from lunia.adapters.napcat.adapter import MEDIA_HOSTS, NapCatAdapter
-from lunia.config import ConfigError, RuntimeConfig, load_config
+from lunia.config import ConfigError, RuntimeConfig, load_config, pin_actor_id
+from lunia.config import history_path as actor_history_path
 from lunia.core.actions.router import ActionRouter
 from lunia.core.cache import ConversationCache, UserNameCache
 from lunia.core.events.bus import EventBus
@@ -30,31 +29,14 @@ logger = get_logger(__name__)
 DRAIN_TIMEOUT = 60.0
 
 
-def _history_path(actor_id: str, home: Home) -> Path:
-    if (
-        not isinstance(actor_id, str)
-        or not actor_id.strip()
-        or len(actor_id) > 255
-        or actor_id in (".", "..")
-        or ":" in actor_id
-        or "/" in actor_id
-        or "\\" in actor_id
-        or ntpath.isreserved(actor_id)
-    ):
-        raise ConfigError("actor.id 必须是合法的单级目录名")
-
-    root = home.actors.resolve()
-    path = root / actor_id / "history.db"
-    if path.resolve() != path:
-        raise ConfigError("actor.id 对应的历史路径不能重定向到其他位置")
-    return path
-
-
 class Runtime:
     """进程内核心模块装配与运行生命周期编排器。"""
 
     def __init__(self, config: RuntimeConfig, *, home: Home | None = None) -> None:
-        history_path = _history_path(config.actor.id, home or Home.resolve())
+        home = home or Home.resolve()
+        history_path = actor_history_path(config.actor.id, home)
+        if home.config.exists():
+            pin_actor_id(home, config.actor.id)
         self.started = asyncio.Event()
         self._forced = False
         self._draining: asyncio.Task[None] | None = None

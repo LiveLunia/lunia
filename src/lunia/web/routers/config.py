@@ -10,6 +10,7 @@ from ..config import (
     Probe,
     PromptChange,
     Prompts,
+    RestorePrompt,
     SecretChange,
     Settings,
     Snapshot,
@@ -69,6 +70,14 @@ def write_prompt(body: PromptChange, request: Request) -> Prompts:
     with editing():
         settings: Settings = request.app.state.settings
         settings.write_prompt(body)
+        return settings.prompts(request.app.state.application.task is not None)
+
+
+@router.post("/prompts/restore")
+def restore_prompt(body: RestorePrompt, request: Request) -> Prompts:
+    with editing():
+        settings: Settings = request.app.state.settings
+        settings.restore_prompt(body)
         return settings.prompts(request.app.state.application.task is not None)
 
 

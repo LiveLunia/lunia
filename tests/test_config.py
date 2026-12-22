@@ -33,10 +33,10 @@ def test_load_example(config_file: Path) -> None:
     assert config.providers["deepseek"].base_url == "https://api.deepseek.com"
     assert config.models == {"chat": ModelConfig("deepseek", "deepseek-flash")}
     assert config.max_turns == 20
-    assert config.actor.id == "columbula"
+    assert config.actor.id == "default"
     assert config.actor.pacing == PacingConfig(enabled=True)
-    assert config.actor.name == "小鸽子"
-    assert config.actor.system_prompt.startswith("你是小鸽子")
+    assert config.actor.name == "Lunia"
+    assert config.actor.system_prompt.startswith("你是Lunia")
     assert config.actor.injections == ()
     for tag in (
         "<speech>",
@@ -237,7 +237,7 @@ def test_multiple_providers_and_model_aliases(
         ('adapter_id: "main"', "adapter_id: 3", "napcat.adapter_id"),
         ('url: "ws://127.0.0.1:13799"', 'url: "http://localhost"', "napcat.url"),
         ("max_turns: 20", "max_turns: true", "harness.max_turns"),
-        ('id: "columbula"', "id: 1", "actor.id"),
+        ('id: "default"', "id: 1", "actor.id"),
         ("xmlite_prompt: |", "other_prompt: |", "actor.xmlite_prompt"),
         ('- "YOUR_QQ_ID"', "- 12345", r"actor.response.private_allowlist\[0\]"),
         ('group_trigger: "lunia"', 'group_trigger: ""', "actor.response.group_trigger"),

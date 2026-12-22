@@ -58,6 +58,10 @@ class Home:
         return self.data / "prompts"
 
     @property
+    def actor_id(self) -> Path:
+        return self.data / "actor.id"
+
+    @property
     def actors(self) -> Path:
         return self.data / "actors"
 
