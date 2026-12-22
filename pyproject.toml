@@ -1,6 +1,6 @@
 [project]
 name = "lunia"
-version = "0.2.0"
+version = "0.2.1"
 description = "A runtime framework for virtual characters with continuous perception, real-time interaction, and autonomous behavior."
 readme = "README.md"
 license = "Apache-2.0"
@@ -24,7 +24,7 @@ dependencies = [
 Homepage = "https://github.com/LiveLunia/lunia"
 Repository = "https://github.com/LiveLunia/lunia"
 Issues = "https://github.com/LiveLunia/lunia/issues"
-Changelog = "https://github.com/LiveLunia/lunia/blob/v0.2.0/CHANGELOG.md"
+Changelog = "https://github.com/LiveLunia/lunia/blob/v0.2.1/CHANGELOG.md"
 
 [project.scripts]
 lunia = "lunia.cli:main"
