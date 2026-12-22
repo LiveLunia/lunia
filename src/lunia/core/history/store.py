@@ -9,6 +9,7 @@ from typing import Literal
 
 import aiosqlite
 
+from lunia.core.actions.ledger import Ledger
 from lunia.core.events.codec import decode_event, encode_event
 from lunia.core.events.models import EventEnvelope, parse_event_id
 from lunia.core.identity import ConversationKey as ConversationKey
@@ -73,6 +74,7 @@ class HistoryStore:
 
     def __init__(self, path: Path) -> None:
         self._path = path
+        self.ledger: Ledger | None = None
         self._db: aiosqlite.Connection | None = None
         self._lifecycle_lock = asyncio.Lock()
 
@@ -102,6 +104,9 @@ class HistoryStore:
             try:
                 await db.execute("PRAGMA journal_mode=WAL")
                 await db.executescript(_SCHEMA)
+                ledger = Ledger(db)
+                await ledger.start()
+                self.ledger = ledger
             except BaseException:
                 await db.close()
                 raise
@@ -114,6 +119,9 @@ class HistoryStore:
             if self._db is None:
                 return
 
+            if self.ledger:
+                await asyncio.gather(*self.ledger.writes)
+                self.ledger = None
             await self._db.close()
             self._db = None
 
@@ -145,6 +153,9 @@ class HistoryStore:
             ),
         ):
             pass
+
+        if self.ledger:
+            await self.ledger.acknowledge(envelope)
 
     async def lookup_message(
         self,

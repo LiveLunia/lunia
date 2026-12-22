@@ -63,11 +63,11 @@ class EventBus:
                 raise asyncio.QueueFull
             self.queue.put_nowait(envelope)
         except RuntimeError as exc:
-            self.delivery.record(envelope.event_id, dispatch="rejected")
+            self.delivery.reject(envelope, consumer=False)
             logger.error("EventBus 拒收 event_id=%s reason=%s", envelope.event_id, exc)
             raise
         except asyncio.QueueFull:
-            self.delivery.record(envelope.event_id, dispatch="rejected")
+            self.delivery.reject(envelope, consumer=False)
             self.dropped_events += 1
             logger.warning(
                 "EventBus 队列已满，拒收 event_id=%s dropped_events=%d",

@@ -746,9 +746,6 @@ def test_runtime_observes_worker_and_drain_timeouts(
                 }
             )
             await streaming.wait()
-            if failure == "feedback":
-                while not runtime.actor._responses._isolated:
-                    await asyncio.sleep(0.01)
 
         async def stream(**kwargs):
             streaming.set()
@@ -788,7 +785,7 @@ def test_runtime_observes_worker_and_drain_timeouts(
                 runtime.interrupt_drain()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-                assert runtime.actor._responses._isolated
+                assert not runtime.actor._responses._confirming
             elif failure == "feedback":
                 await runtime.run()
             else:

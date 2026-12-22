@@ -301,3 +301,100 @@ def test_platform_is_part_of_conversation_identity(tmp_path):
             await history.close()
 
     asyncio.run(run())
+
+
+def test_durable_action_receipts_and_scoped_unknown(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from lunia.core.actions.errors import ActionRejectedError
+    from lunia.core.actions.models import RecallMessage, SendMessage, SendMessageResult
+    from lunia.core.events.delivery import DeliveryLog
+    from lunia.core.events.models import RecallEvent, RecallPayload
+    from lunia.core.identity import MessageKey
+    from lunia.core.providers import AdapterProviders
+
+    async def run():
+        store = HistoryStore(tmp_path / "history.db")
+        await store.start()
+        try:
+            original = _envelope(100, 1)
+            assert isinstance(original.event, MessageEvent)
+            sent = replace(
+                original, event=replace(original.event, actor_id="1"), lunia_sent=True
+            )
+            send = SendMessage("main", "group", "10", (), account_id="1")
+            provider = AsyncMock()
+            providers = AdapterProviders(message=provider)
+            provider.send_message.side_effect = [
+                TimeoutError(),
+                SendMessageResult("1", sent),
+                ActionRejectedError(),
+            ]
+            ledger = store.ledger
+            assert ledger
+
+            async def phases():
+                assert store.ledger
+                return [
+                    r[0]
+                    for r in await store.ledger.db.execute_fetchall(
+                        "SELECT phase FROM actions ORDER BY rowid"
+                    )
+                ]
+
+            with pytest.raises(TimeoutError):
+                await ledger.execute(send, providers)
+            await ledger.execute(send, providers)
+            with pytest.raises(ActionRejectedError):
+                await ledger.execute(send, providers)
+            await store.append(replace(sent, event_id=_envelope(101).event_id))
+            assert await phases() == ["unknown", "awaiting_history", "failed"]
+            log = DeliveryLog()
+            log.on_gap = ledger.gap
+            log.reject(sent)
+            log.reject(sent, consumer=True)
+            await store.close()
+            await store.start()
+            ledger = store.ledger
+            assert ledger
+            assert (
+                len(list(await ledger.db.execute_fetchall("SELECT * FROM fact_gaps")))
+                == 1
+            )
+            await store.append(sent)
+            await ledger.acknowledge(sent)
+            assert await phases() == ["unknown", "confirmed", "failed"]
+            recall = RecallMessage("main", MessageKey.of(sent))
+            provider.recall_message.side_effect = TimeoutError()
+            with pytest.raises(TimeoutError):
+                await ledger.execute(recall, providers)
+            with pytest.raises(ActionRejectedError):
+                await ledger.execute(recall, providers)
+            provider.recall_message.assert_awaited_once()
+            event = RecallEvent(
+                platform="qq",
+                account_id="1",
+                conversation_type="group",
+                conversation_id="10",
+                conversation_name=None,
+                actor_id="1",
+                actor_name=None,
+                actor_alias=None,
+                timestamp=234,
+                payload=RecallPayload("1", "1", None, None),
+            )
+            await store.append(EventEnvelope(event, "elsewhere"))
+            assert (await phases())[-1] == "unknown"
+            await store.append(EventEnvelope(event, "main"))
+            assert (await phases())[-1] == "confirmed"
+            await ledger.db.execute(
+                "UPDATE actions SET phase='executing' WHERE kind='recall'"
+            )
+            await store.close()
+            await store.start()
+            assert (await phases())[-1] == "confirmed"
+            assert provider.send_message.await_count == 3
+        finally:
+            await store.close()
+
+    asyncio.run(run())

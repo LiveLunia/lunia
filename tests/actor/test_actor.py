@@ -1730,7 +1730,7 @@ def test_feedback_barrier_after_last_action(actor_stack, history, monkeypatch, f
     asyncio.run(asyncio.wait_for(scenario(), 3))
 
 
-def test_missing_feedback_isolates_only_one_conversation_and_late_receipt_recovers(
+def test_missing_feedback_allows_next_turn_and_late_receipt(
     actor_stack, history, monkeypatch, caplog
 ):
     actor, harness, actions, *_ = actor_stack
@@ -1745,24 +1745,27 @@ def test_missing_feedback_isolates_only_one_conversation_and_late_receipt_recove
         await actor.handle(EventEnvelope(GROUP, ADAPTER))
         actor.start()
         await actor.drain()
-        assert key in actor._responses._isolated
+        assert key not in actor._responses._confirming
         assert harness.generate.await_count == 2
         later = EventEnvelope(
             replace(PRIVATE, payload=MessagePayload("52", (TextSegment("稍后"),))),
             ADAPTER,
         )
         await run_turn(actor, later)
-        assert harness.generate.await_count == 2
-        await run_turn(actor, receipt(sent))
-        assert not actor._responses._isolated
         assert harness.generate.await_count == 3
-        assert "已发送" in str(harness.generate.await_args.args[0])
+        assert "已发送" not in str(harness.generate.await_args.args[0])
+        await run_turn(actor, receipt(sent))
+        assert harness.generate.await_count == 3
+        saved = await history.get(receipt(sent).event_id)
+        assert saved and saved.is_lunia_message
 
     asyncio.run(scenario())
     assert "入库确认超时" in caplog.text
 
 
-def test_old_same_number_cannot_confirm_speech(actor_stack, history, monkeypatch):
+def test_old_same_number_cannot_confirm_speech(
+    actor_stack, history, monkeypatch, caplog
+):
     actor, _, actions, *_ = actor_stack
     monkeypatch.setattr("lunia.actor.response.FEEDBACK_TIMEOUT", 0.02)
     actions.execute.return_value = feedback("51", "新消息")
@@ -1771,7 +1774,7 @@ def test_old_same_number_cannot_confirm_speech(actor_stack, history, monkeypatch
         await history.append(feedback("51", "旧消息").feedback)
         trigger = EventEnvelope(PRIVATE, ADAPTER)
         await run_turn(actor, trigger)
-        assert ConversationKey.of(trigger) in actor._responses._isolated
+        assert "入库确认超时" in caplog.text
 
     asyncio.run(scenario())
 
@@ -1838,7 +1841,7 @@ def test_feedback_timeout_does_not_wait_for_stalled_perception(
             await checking.wait()
             consumer.receive(EventEnvelope(GROUP, ADAPTER))
             await blocked.wait()
-            while not actor._responses._isolated:
+            while actor._responses._confirming:
                 await asyncio.sleep(0.01)
             assert not worker.done()
         finally:
@@ -2086,7 +2089,6 @@ def test_observation_delivery_failure(
             )
             if accepted:
                 await turn
-                assert actor._responses._isolated
                 assert harness.generate.await_count == 1
                 assert "入库确认超时" in caplog.text
             else:

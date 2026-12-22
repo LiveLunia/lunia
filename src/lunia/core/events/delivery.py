@@ -1,6 +1,7 @@
 """按信封 ID 关联总线投递和关键消费者结果，不保留聊天正文。"""
 
 from collections import Counter, OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -40,8 +41,20 @@ class Delivery:
 class DeliveryLog:
     def __init__(self, limit: int = 4096):
         self._limit = limit
+        self.on_gap: Callable[[EventEnvelope, str], None] | None = None
         self._recent: OrderedDict[str, Delivery] = OrderedDict()
         self.counts: Counter[str] = Counter()
+
+    def reject(self, envelope: EventEnvelope, *, consumer: bool = False):
+        if consumer:
+            self.record(envelope.event_id, consumption="rejected")
+        else:
+            self.record(envelope.event_id, dispatch="rejected")
+        if self.on_gap and (
+            envelope.is_lunia_message
+            or isinstance(envelope.event, (RecallEvent, ObservationEvent))
+        ):
+            self.on_gap(envelope, "consumer" if consumer else "bus")
 
     def get(self, event_id: str) -> Delivery:
         return self._recent.get(event_id, Delivery())

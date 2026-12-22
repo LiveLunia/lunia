@@ -10,8 +10,7 @@ from lunia.core.events.models import (
     MessageSegment,
     RecallEvent,
 )
-from lunia.core.history.store import ConversationKey
-from lunia.core.identity import MessageKey
+from lunia.core.identity import ConversationKey, MessageKey
 
 type ForwardReader = Callable[[], tuple[ForwardNode, ...] | None]
 

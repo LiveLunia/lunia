@@ -158,6 +158,9 @@ class Runtime:
         queue_workers: tuple[asyncio.Task[None], ...] = ()
         try:
             await self.history.start()
+            self.action_router.ledger = self.history.ledger
+            if self.history.ledger:
+                self.bus.delivery.on_gap = self.history.ledger.gap
             await self.resources.start()
             delivery = await self.bus.start()
             perception = self.actor_consumer.start()

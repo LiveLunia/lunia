@@ -60,8 +60,6 @@ class ResponseLoop:
         self.snapshot_lock = asyncio.Lock()
         self._condition = asyncio.Condition()
         self._pending: dict[ConversationKey, EventEnvelope] = {}
-        self._isolated: dict[ConversationKey, Feedback] = {}
-        self._deferred: dict[ConversationKey, EventEnvelope] = {}
         self._confirming: dict[ConversationKey, Feedback] = {}
         self._worker: asyncio.Task[None] | None = None
         self._closing = False
@@ -106,19 +104,10 @@ class ResponseLoop:
     ) -> None:
         async with self._condition:
             key = ConversationKey.of(resolved)
-            pending = self._isolated.get(key) or self._confirming.get(key)
-            if pending:
+            if pending := self._confirming.get(key):
                 self._ack(key, pending, resolved)
-                if not pending and key in self._isolated:
-                    del self._isolated[key]
-                    if previous := self._deferred.pop(key, None):
-                        self._pending[key] = previous
-                    logger.info(
-                        "迟到反馈已入库，会话恢复 event_id=%s", resolved.event_id
-                    )
             if should_respond(resolved):
-                queue = self._deferred if key in self._isolated else self._pending
-                queue[key] = resolved
+                self._pending[key] = resolved
             self._condition.notify_all()
 
     async def _respond(self) -> None:
@@ -248,7 +237,7 @@ class ResponseLoop:
                     quotes.visible_senders(),
                 ),
             )
-            instruction, published = await self._generate_step(
+            instruction, published, confirmed = await self._generate_step(
                 key,
                 envelope,
                 messages,
@@ -258,7 +247,7 @@ class ResponseLoop:
                 vision.source,
                 label,
             )
-            if key in self._isolated:
+            if not confirmed:
                 return
             if instruction is None and (
                 not vision.pending or (not published and reading is None)
@@ -278,7 +267,7 @@ class ResponseLoop:
         can_perceive: bool,
         source: ObservationSource | None,
         label: str,
-    ) -> tuple[Perceive | None, bool]:
+    ) -> tuple[Perceive | None, bool, bool]:
         feedback: Feedback = set()
         try:
             with (
@@ -303,7 +292,7 @@ class ResponseLoop:
             await self._confirm_feedback(key, feedback)
             if not feedback:
                 trace("HISTORY confirmed %s", label)
-        return instruction, published
+        return instruction, published, not feedback
 
     @staticmethod
     def _ack(key: ConversationKey, pending: Feedback, saved: EventEnvelope) -> None:
@@ -332,7 +321,6 @@ class ResponseLoop:
         finally:
             self._confirming.pop(key, None)
             if pending:
-                self._isolated[key] = pending
-                if trigger := self._pending.pop(key, None):
-                    self._deferred[key] = trigger
-                logger.error("会话暂停生成，等待反馈核对 pending=%s", sorted(pending))
+                logger.warning(
+                    "反馈未确认，停止本轮续接，后续交互仍可用 count=%d", len(pending)
+                )

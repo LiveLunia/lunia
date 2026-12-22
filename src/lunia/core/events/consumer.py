@@ -33,7 +33,7 @@ class AsyncConsumer:
         """允许启动前预排队，停止或 worker 退出后拒收。成功仅表示进入邮箱。"""
         worker = self._task
         if not self._accepting or (worker and (worker.done() or worker.cancelling())):
-            self.delivery.record(envelope.event_id, consumption="rejected")
+            self.delivery.reject(envelope, consumer=True)
             logger.error("消费者已停止或退出，拒收 event_id=%s", envelope.event_id)
             return False
         try:
@@ -41,7 +41,7 @@ class AsyncConsumer:
                 raise asyncio.QueueFull
             self.mailbox.put_nowait(envelope)
         except asyncio.QueueFull:
-            self.delivery.record(envelope.event_id, consumption="rejected")
+            self.delivery.reject(envelope, consumer=True)
             logger.error("消费者邮箱已满，拒收 event_id=%s", envelope.event_id)
             return False
         self.delivery.record(envelope.event_id, consumption="accepted")
