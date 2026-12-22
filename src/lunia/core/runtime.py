@@ -166,11 +166,13 @@ class Runtime:
 
     async def run(self) -> None:
         """启动运行时各组件，退出或异常时保证执行逆序清理。"""
+        queue_workers: tuple[asyncio.Task[None], ...] = ()
         try:
             await self.history.start()
             await self.resources.start()
             delivery = await self.bus.start()
             perception = self.actor_consumer.start()
+            queue_workers = (delivery, perception)
             response = self.actor.start()
 
             await self.adapter.start()
@@ -194,13 +196,13 @@ class Runtime:
                 await asyncio.gather(connection, return_exceptions=True)
         except BaseException as run_error:
             try:
-                await self._shutdown()
+                await self._shutdown(queue_workers)
             except Exception as shutdown_error:
                 if shutdown_error is not run_error:
                     logger.exception("Runtime 退出清理失败")
             raise
         else:
-            await self._shutdown()
+            await self._shutdown(queue_workers)
 
     def stop_accepting_events(self) -> None:
         """停止外部上报，保留连接用于处理在途回包。"""
@@ -219,7 +221,7 @@ class Runtime:
             await self.actor_consumer.mailbox.join()
             await self.actor.drain()
 
-    async def _shutdown(self) -> None:
+    async def _shutdown(self, queue_workers: tuple[asyncio.Task[None], ...]) -> None:
         """经 AsyncExitStack 按依赖逆序排空并释放资源。
 
         先停收新事件并保留连接处理在途回包，最后关闭 LLM 与 ResourceStore。
@@ -237,11 +239,22 @@ class Runtime:
 
             # 先登记所有已接收的外部触发。排空响应期间总线和感知仍处理自身回流。
             try:
-                if not self._forced:
+                if not self._forced and not any(w.done() for w in queue_workers):
                     self._draining = asyncio.create_task(
                         self._drain(), name="runtime-drain"
                     )
-                    await self._draining
+                    # 消费链退出后 join 可能永远无法完成。各自的 stop 负责回收队列并报告故障。
+                    try:
+                        done, _ = await asyncio.wait(
+                            (self._draining, *queue_workers),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if self._draining in done:
+                            await self._draining
+                    finally:
+                        if not self._draining.done():
+                            self._draining.cancel()
+                            await asyncio.gather(self._draining, return_exceptions=True)
             finally:
                 self._draining = None
                 await self.actor.cancel_responses()

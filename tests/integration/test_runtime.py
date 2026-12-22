@@ -808,6 +808,78 @@ def test_runtime_observes_worker_and_drain_timeouts(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", ["bus", "consumer", "during_drain"])
+def test_dead_consumer_with_backlog_does_not_block_shutdown(
+    runtime_config, monkeypatch, failure
+):
+    async def scenario():
+        runtime = Runtime(runtime_config)
+        entered = asyncio.Event()
+
+        def fail_dispatch(envelope):
+            entered.set()
+            raise RuntimeError("dispatch failed")
+
+        async def fail(envelope):
+            entered.set()
+            if failure == "during_drain":
+                while runtime._draining is None:
+                    await asyncio.sleep(0)
+            raise aiosqlite.OperationalError("history unavailable")
+
+        async def connection(client):
+            for mid in (41, 42):
+                runtime.adapter.on_event(
+                    {
+                        "post_type": "message",
+                        "self_id": 1,
+                        "user_id": 2,
+                        "time": 123,
+                        "message_id": mid,
+                        "message": [{"type": "text", "data": {"text": "hello"}}],
+                    }
+                )
+            await entered.wait()
+            if failure != "during_drain":
+                await asyncio.Event().wait()
+
+        if failure == "bus":
+            monkeypatch.setattr(runtime.dispatcher, "dispatch", fail_dispatch)
+        else:
+            monkeypatch.setattr(runtime.actor_consumer, "handler", fail)
+        monkeypatch.setattr(NapCatClient, "run", connection)
+        task = asyncio.create_task(runtime.run())
+        try:
+            await entered.wait()
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done
+            if failure == "bus":
+                with pytest.raises(RuntimeError, match="dispatch failed"):
+                    await task
+            else:
+                with pytest.raises(
+                    aiosqlite.OperationalError, match="history unavailable"
+                ):
+                    await task
+        finally:
+            if not task.done():
+                runtime.interrupt_drain()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await runtime.bus.queue.join()
+        await runtime.actor_consumer.mailbox.join()
+        counts = runtime.bus.delivery.counts
+        if failure == "bus":
+            assert counts["dispatch.partial"] == counts["dispatch.cancelled"] == 1
+        else:
+            assert counts["consumption.failed"] == counts["consumption.cancelled"] == 1
+        assert runtime.actor_consumer._task is None
+        assert runtime.actor._responses._worker is None
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_media_history_precedes_download_and_survives_restart(
     runtime_config, monkeypatch
 ):
