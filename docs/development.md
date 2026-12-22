@@ -86,7 +86,7 @@ Lunia 使用自定义 PEP 517 构建后端 [`build_backend.py`](../build_backend
 - 执行 `uv build` 构建 sdist 与 wheel 时，`build_backend.py` 会在隔离临时目录校验并复制 `frontend/dist/` 中的 `index.html`、`assets/`、`fonts/` 及三份字体许可至包内 `lunia/static/`，同时收录 `src/lunia/templates/` 与 `NOTICE`、`WEBUI-LICENSES.md`。缺少前端构建产物时正式打包会直接失败。
 - sdist 已包含编译好的前端静态资源，因此脱离源码仓库重新从 sdist 构建或安装 wheel 时不再需要 Node.js。
 
-完整构建与隔离安装验收流程：
+完整 Python 发行包构建、Windows Portable 构建与隔离安装验收流程：
 
 ```powershell
 pnpm --dir frontend install --frozen-lockfile
@@ -94,9 +94,12 @@ pnpm --dir frontend build
 uv build
 $version = uv run python -c "from importlib.metadata import version; print(version('lunia'))"
 uv run python tests/manual/verify_distribution.py "dist/lunia-$version-py3-none-any.whl"
+
+# 构建 Windows x64 Portable（内置官方 Python 3.14 嵌入式发行版与锁定生产依赖，不复制 .venv）
+uv run python scripts/build_portable.py --wheel "dist/lunia-$version-py3-none-any.whl" --output-dir dist
 ```
 
-`verify_distribution.py` 会在临时目录中隔离安装目标 wheel，自动校验包内静态资源、无 Node.js 运行环境、首次登录、子进程启动与停机以及同版本重装后的用户数据保留，全程不连接真实 QQ 或外部付费模型。
+`verify_distribution.py` 会在临时目录中隔离安装目标 wheel，自动校验包内静态资源、无 Node.js 运行环境、首次登录、子进程启动与停机以及同版本重装后的用户数据保留，全程不连接真实 QQ 或外部付费模型。`scripts/build_portable.py` 会下载并校验官方 Python 3.14 Windows x64 嵌入式压缩包的 SHA256，使用 `uv.lock` 锁定的生产依赖重新安装到独立 `runtime/Lib/site-packages`（不复制开发 `.venv`），自动收集并核对 Python 与全部第三方依赖的许可证，最终生成 `Lunia-<版本>-Windows-x64-Portable.zip`。
 
 发版前若更新了前端依赖或架构图字体，请使用 Vite 的许可清单同步核对 [WEBUI-LICENSES.md](../WEBUI-LICENSES.md) 与 [NOTICE](../NOTICE)。
 
@@ -185,7 +188,8 @@ uv run pytest tests/test_home.py tests/test_web_auth.py tests/integration/test_m
 | `uv run python -m tests.manual.napcat_cli` | `NAPCAT_TOKEN`（可选 `NAPCAT_URL`） | 交互式调用 `NapCatAPI` 公开异步方法（写操作含二次确认） |
 | `uv run python -m tests.manual.harness_chat` | `DEEPSEEK_API_KEY` | 终端多轮文本对话联调（输入 `/exit` 退出） |
 | `uv run python -m tests.manual.vision_chat` | `VISION_BASE_URL`、`VISION_API_KEY`、`VISION_MODEL` | 终端图片多模态多轮联调（输入本地路径或可信图片 URL） |
-| `uv run --with tzdata python -m tests.manual.tool_chat` | `TOOL_BASE_URL`、`TOOL_API_KEY`、`TOOL_MODEL` | 非流式 Native Tool Calling 工具循环联调 |
-| `uv run --with tzdata python -m tests.manual.stream_chat` | `STREAM_BASE_URL`、`STREAM_API_KEY`、`STREAM_MODEL` | 流式逐字输出与流式工具循环联调 |
+| `uv run python scripts/probe_usage.py <A\|B\|C> --live` | `LUNIA_PROBE_BASE_URL`、`LUNIA_PROBE_MODEL`、`LUNIA_PROBE_API_KEY` | 独立流中断用量对照实验（仅手动传 `--live` 启用；C 组可能产生额外计费） |
+| `uv run python -m tests.manual.tool_chat` | `TOOL_BASE_URL`、`TOOL_API_KEY`、`TOOL_MODEL` | 非流式 Native Tool Calling 工具循环联调 |
+| `uv run python -m tests.manual.stream_chat` | `STREAM_BASE_URL`、`STREAM_API_KEY`、`STREAM_MODEL` | 流式逐字输出与流式工具循环联调 |
 
 > 手动联调脚本默认连接的本地地址见对应脚本顶部常量（部分 NapCat 联调脚本默认 `ws://127.0.0.1:3799`，与 `config.example.yaml` 的 `ws://127.0.0.1:13799` 不同）。`vision_chat.py` 仅面向本机开发者测试，请只传入可信 URL 与本地图片路径。

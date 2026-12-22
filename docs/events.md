@@ -1,6 +1,6 @@
 # 事件系统说明
 
-本文档说明 Lunia `v0.2.0` 的内部事件模型、事件信封、QQ 消息段解析、事件总线投递轨迹，以及共享感知补全与纯字符串呈现约定。
+本文档说明 Lunia `v0.2.1` 的内部事件模型、事件信封、QQ 消息段解析、平台与角色过滤、事件总线投递轨迹，以及共享感知补全与纯字符串呈现约定。
 
 相关文档：[架构说明](architecture.md) · [感知、资源与 XMLite 协议](perception-and-xmlite.md) · [安装、配置与运维指南](configuration.md) · [开发指南](development.md)
 
@@ -82,10 +82,10 @@ class EventEnvelope:
 
 ## 投递链路、队列预留与追踪
 
-1. **收包与解析**：`NapCatClient` 解码 JSON，带 `echo` 的回包唤醒对应 `call_api()` Future，其余上报交由 `NapCatAdapter.on_event()` 缓存 `self_id`、解析为 `EventEnvelope` 并调用 `EventBus.publish()` 非阻塞入队。单条解析失败只记录错误并跳过，不中断连接。
-2. **总线与关键预留**：`EventBus` 默认队列容量 `1024`，`AsyncConsumer` 邮箱默认容量 `256`。当容量不小于 `16` 时，两级队列均为自身发言回流、`actor.observation` 与 `chat.recall` 预留 `min(16, capacity // 16)` 个位置，降低高负载下关键反馈被普通流量挤占的风险；硬满时记录原因并拒收，不阻塞调用方。
+1. **收包、账号核验与平台过滤**：`NapCatClient` 解码 JSON，带 `echo` 的回包唤醒对应 `call_api()` Future，其余上报交由 `NapCatAdapter.on_event()` 核验预期 `account_id`、解析为内部事件并应用平台级 `event_filter`（无对端自身私聊撤回会在补查原始发送记录后复核准入），通过后包装为 `EventEnvelope` 调用 `EventBus.publish()` 非阻塞入队。单条解析失败只记录错误并跳过，不中断连接。
+2. **总线与关键预留**：`EventBus` 默认队列容量 `1024`，`AsyncConsumer` 邮箱默认容量 `256`。当容量不小于 `16` 时，两级队列均为自身发言回流、`actor.observation` 与 `chat.recall` 预留 `min(16, capacity // 16)` 个位置，降低高负载下关键反馈被普通流量挤占的风险；硬满时记录原因并拒收，不阻塞调用方，同时通过 `DeliveryLog.on_gap` 将关键事件缺口异步登记到 `history.db` 的 `fact_gaps` 表。
 3. **投递轨迹（`DeliveryLog`）**：[`core/events/delivery.py`](../src/lunia/core/events/delivery.py) 按 `event_id` 保留最近 `4096` 条投递状态与累计计数（不存正文），串联 `queued → dispatched/partial → accepted → processing → persisted → handled/skipped/failed/rejected/cancelled`，便于排查丢件或失败点。
-4. **共享感知补全与呈现**：
-   - `Actor.handle()` 在 `snapshot_lock` 外调用 [`resolvers/event.py`](../src/lunia/resolvers/event.py) 中的 `resolve_event()`，结合 TTL/LRU 内存缓存（`UserNameCache` 600s/4096、`ConversationCache` 600s/1024）与对应适配器 Provider 补全缺失昵称和群名，返回不可变副本而不修改原始事件；随后登记媒体资源并在 `snapshot_lock` 内追加至 `HistoryStore` 与唤醒 `ResponseLoop`。
-   - `formatters/actor.py` 与 `formatters/ui.py` 严格保持纯字符串无 I/O：`format_actor_event()` 输出无方向箭头、角色视角（`你` / `自己`）文本；`format_chat_event()` 带 `<-` 方向标记供独立观测脚本使用。
-5. **行为反馈确认**：`Speech` 自身回流与 `Observation` 均走同一条 `EventBus → AsyncConsumer → HistoryStore` 路径入库，`ResponseLoop` 在本步结束后按精确 `event_id` 核销（超时 10 秒则仅隔离对应会话，迟到入库后自动恢复）。`Poke` 与 `Recall` 受理后依赖平台真实通知入库，不伪造内部事件。
+4. **策略过滤、限时感知补全与呈现**：
+   - `Actor.handle()` 先由 `ActorPolicy` 过滤 `blocked` 会话与 `ignore_prefixes` / `ignore_patterns` 忽略规则，被过滤消息不触发名称补全、媒体登记或历史写入；通过后在 `snapshot_lock` 外调用 [`resolvers/event.py`](../src/lunia/resolvers/event.py) 中的 `resolve_event()`，在共享 **`750ms`** 超时预算内结合 TTL/LRU 内存缓存（`UserNameCache` 600s/4096、`ConversationCache` 600s/1024）与对应适配器 Provider 补全缺失昵称和群名，超时后降级使用既有缓存并返回不可变副本而不修改原始事件；随后登记媒体资源并在 `snapshot_lock` 内追加至 `HistoryStore` 与唤醒 `ResponseLoop`。
+   - `formatters/actor.py` 与 `formatters/ui.py` 严格保持纯字符串无 I/O：`format_actor_event()` 输出无方向箭头、角色视角（`你` / `本账号` / `自己`）文本并按配置时区标注日期与星期；`format_chat_event()` 带 `<-` 方向标记供独立观测脚本使用。
+5. **行动账本与反馈核销**：`Speech` 自身回流与 `Observation` 均走同一条 `EventBus → AsyncConsumer → HistoryStore` 路径入库，`Ledger` 在同库 `actions` 表跟踪行动阶段并跨重启按作用域核销精确回执（绝不自动重发）；`ResponseLoop` 在本步结束后按精确 `event_id` 等待确认（超时 10 秒则仅停止本轮续接，不长期锁死会话）。`Poke` 以 API 确认为准，`Recall` 受理后依赖平台真实通知核销并对未决目标实施排他保护。

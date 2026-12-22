@@ -1,6 +1,6 @@
 # 感知、资源与 XMLite 协议
 
-本文档说明 Lunia `v0.2.0` 如何将聊天世界整理为角色可读的感知记录、模型如何通过 XMLite 协议表达流式行为，以及图片、引用、合并转发、撤回和本地资源的处理边界。
+本文档说明 Lunia `v0.2.1` 如何将聊天世界整理为角色可读的感知记录、模型如何通过 XMLite 协议表达流式行为，以及图片、引用、合并转发、撤回和本地资源的处理边界。
 
 相关文档：[架构说明](architecture.md) · [安装、配置与运维指南](configuration.md) · [事件说明](events.md)
 
@@ -8,8 +8,8 @@
 
 角色看到的上下文由 `formatters/actor.py` 与 `actor/context.py` 从本地 `HistoryStore` 增量投影生成，并把连续外部经历合并为 `user` 消息、连续自身行为合并为 `assistant` 消息：
 
-- **时间与环境**：`—— YYYY-MM-DD HH:MM ——` 标出 UTC 日期与时间，同日时间间隔超过 30 分钟标出 `—— HH:MM ——`；所在位置记作 `[QQ][私聊]` 或 `[QQ][群聊 | 群名]`，未变化时沿用上文。
-- **发言者与角色视角**：冒号前为显示名称（如 `(昵称)群名片`），角色自身始终显示为 `你`（戳自己显示为 `自己`）。
+- **时间与环境**：按 `actor.context.timezone`（默认 `UTC`，使用 IANA 时区名称）渲染时间标头，首次与跨日输出 `—— YYYY-MM-DD 周X HH:MM ——`，同日时间间隔严格超过 `actor.context.time_gap_minutes`（默认 `30` 分钟）时标出 `—— HH:MM ——`；所在位置记作 `[QQ][私聊]` 或 `[QQ][群聊 | 群名]`，未变化时沿用上文。
+- **发言者与角色视角**：冒号前为显示名称（如 `(昵称)群名片`）；由 Lunia 角色发出的消息（`lunia_sent=True`）显示为 `你`（戳自己显示为 `自己`），同一登录账号由人工手动发送的消息在记录与引用中显示为 `本账号` 且不视作角色自身发言。
 - **消息短索引 `[mN]`**：为当前窗口内的可见消息分配最小空号（如 `[m12]`），用于引用回复、自身撤回与按需补读原消息；编号属于临时坐标，不属于聊天正文。
 - **媒体资源与短索引 `#N`**：图片记作 `[图片 #1]`、合并转发记作 `[合并转发 #2]`，均映射到持久化资源库的稳定 `resource_id`；语音、视频、JSON 卡片与未知段分别呈现为 `[语音]`、`[视频]`、`[JSON卡片]`、`[未知段类型]` 占位。
 - **引用与合并转发前缀**：`│` 表示引用层级（每多一根深入一层），超出预算的引用显示 `[引用消息 mN]`；合并转发在展开时作为当轮临时上下文呈现，同样用 `│` 标明嵌套内容。
@@ -51,7 +51,7 @@
 
 1. **入站媒体登记**：消息中的图片段由 `actor/media.py` 登记到 `ResourceStore`，获得稳定 `resource_id` 并由后台任务下载落盘，不阻塞消息接收。
 2. **首次看图与印象沉淀**：触发回复的消息若包含尚未观察过的新图片，`TurnImages` 自动将其以 `ImagePart` 附带给模型，并在提示词中开放 `observation`。模型输出第一人称 `<observation>` 后，作为 `actor.observation` 写入 `HistoryStore`。
-3. **跨轮复用与按需重看**：后续对话不再每轮重复上传原图，而是在图片对应位置投影 `[我的感知]` 文本印象。若上下文变化需要重新确认细节，模型可输出 `<perceive>#N</perceive>` 再次载入原图（即使旧图已滑出 `max_turns` 窗口，重看时仍会按游标取回之前的感知描述作为参照），写出新的完整第一人称描述并追加落库。
+3. **跨轮复用与按需重看**：后续对话不再每轮重复上传原图，而是在图片对应位置投影 `[我的感知]` 文本印象。若上下文变化需要重新确认细节，模型可输出 `<perceive>#N</perceive>` 再次载入原图（即使旧图已随预算裁剪滑出当前窗口，重看时仍会按游标取回之前的感知描述作为参照），写出新的完整第一人称描述并追加落库。
 
 ## 嵌套引用与合并转发
 
@@ -72,9 +72,9 @@
 
 | 路径（相对 `Lunia Home`） | 生命周期 | 内容与约束 |
 | --- | --- | --- |
-| `data/actors/<actor.id>/history.db` | 持久保存 | SQLite WAL 追加式事件历史（`chat.message`、`chat.poke`、`chat.recall`、`actor.observation`） |
-| `data/actors/<actor.id>/resources/resources.db` | 持久保存 | 稳定 `resource_id` 索引、来源元数据与持久化状态 |
+| `data/actors/<actor.id>/history.db` | 持久保存 | SQLite WAL 追加式事件历史（按平台/适配器/账号/会话隔离），以及同库 `actions` / `fact_gaps` 行动账本 |
+| `data/actors/<actor.id>/resources/resources.db` | 持久保存 | 按完整来源作用域（含消息/段序与转发父节点）隔离的稳定 `resource_id` 索引；旧库升级自动生成 `.pre-scope-*.bak` 备份并隔离异常旧记录 |
 | `data/actors/<actor.id>/resources/blobs/` | 持久保存 | 已下载的媒体二进制文件；单文件默认上限 `10 MiB`、并发读取上限 `4`、仅允许 NapCat 媒体域名白名单与 HTTPS 受控读取 |
-| `data/prompts/*.md` | 持久保存 | 四份 Markdown 提示词（`system.md`、`personality.md`、`perception.md`、`xmlite.md`）；兼容 `config.yaml` 旧版内联提示词 |
-| 进程内存 `Context` / `ShortIndex` | 进程内（重启恢复） | 最多保留 `128` 个活跃会话 LRU，重启后从 `history.db` 按 `max_turns` 恢复 |
+| `data/prompts/*.md` | 持久保存 | 四份 Markdown 提示词（`system.md`、`personality.md`、`perception.md`、`xmlite.md`）；支持官方模板对比与确认恢复，兼容 `config.yaml` 旧版内联提示词 |
+| 进程内存 `Context` / `ShortIndex` | 进程内（重启恢复） | 最多保留 `128` 个活跃会话 LRU，重启后从 `history.db` 恢复并按 `actor.context` 请求 Token 水位整轮裁剪 |
 | `TurnQuotes` / `TurnForwards` / `PromptInjection` | 单轮 / 单次请求 | 仅附加到当次模型调用，响应结束后释放，不写入 `history.db` |
