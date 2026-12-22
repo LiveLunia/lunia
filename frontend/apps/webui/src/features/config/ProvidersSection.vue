@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { Check, ChevronDown, Code2, Eye, EyeOff, Play, Trash2 } from 'lucide-vue-next'
+import { Check, Code2, Eye, EyeOff, Play, Plus, Trash2 } from 'lucide-vue-next'
 import { ref, toRaw, watch } from 'vue'
-import { LButton, LIconButton, LInput, LStatusBadge, LSwitch } from '@lunia/ui'
+import { LButton, LHelpPopover, LIconButton, LInput, LStatusBadge, LSwitch } from '@lunia/ui'
 import { isMockMode } from '@/config/runtimeMode'
 import LocalYamlFrame from '@/features/config/LocalYamlFrame.vue'
 import { luniaService } from '@/services/luniaService'
@@ -12,7 +12,6 @@ const store = useWorkspaceStore()
 const testingProviderId = ref<string | null>(null)
 const replacingSecretIds = ref<Set<string>>(new Set())
 const visibleSecretIds = ref<Set<string>>(new Set())
-const advancedOpenIds = ref<Set<string>>(new Set())
 
 // Collapse secret edit inputs cleanly after save / reload / reset
 watch(
@@ -80,11 +79,23 @@ function revertProviderYaml(providerId: string) {
 }
 
 function modelsUsingProvider(providerId: string) {
-  return store.draftConfig?.llm.models.filter((m) => m.provider === providerId).map((m) => m.alias) ?? []
+  return store.draftConfig?.llm.models.filter((m) => m.provider === providerId) ?? []
+}
+
+function isActorChatModel(alias: string) {
+  return Boolean(alias) && store.draftConfig?.actor.chatModel === alias
 }
 
 function fieldIssue(path: string) {
-  return store.configValidation.issues.find((i) => i.path === path)
+  return store.configValidation.issues.find((i) => i.path === path && i.severity === 'error')
+}
+
+function providerIdError(p: ProviderConfig): string | null {
+  const pid = p.id.trim()
+  if (!pid) return '服务商标识不能为空'
+  const count = (store.draftConfig?.llm.providers ?? []).filter((item) => item.id.trim() === pid).length
+  if (count > 1) return `存在重复的服务商标识 "${pid}"`
+  return null
 }
 
 async function onTestProvider(id: string) {
@@ -113,10 +124,11 @@ function renameProviderId(p: ProviderConfig, rawNext: string) {
   }
 }
 
-function removeProvider(id: string) {
+function removeProvider(target: ProviderConfig) {
   if (!store.draftConfig) return
-  store.resetSecretMutation(secretKey(id))
-  store.draftConfig.llm.providers = store.draftConfig.llm.providers.filter((p) => p.id !== id)
+  const targetRaw = toRaw(target)
+  store.resetSecretMutation(secretKey(target.id))
+  store.draftConfig.llm.providers = store.draftConfig.llm.providers.filter((p) => toRaw(p) !== targetRaw)
 }
 
 function secretValueFor(providerId: string): string {
@@ -159,13 +171,6 @@ function toggleSecretVisible(providerId: string) {
   visibleSecretIds.value = next
 }
 
-function toggleAdvanced(providerId: string) {
-  const next = new Set(advancedOpenIds.value)
-  if (next.has(providerId)) next.delete(providerId)
-  else next.add(providerId)
-  advancedOpenIds.value = next
-}
-
 function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
   if (source === 'local') return '本地密钥'
   if (source === 'environment') return '环境变量'
@@ -178,11 +183,15 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
     <div
       v-for="p in store.draftConfig.llm.providers"
       :key="providerRowKey(p)"
-      class="lunia-surface-tactile -mx-4 rounded-[var(--radius-md)] px-4 py-5 transition-opacity first:pt-3"
-      :class="p.enabled === false ? 'opacity-70' : ''"
+      :data-provider-id="p.id"
+      class="lunia-surface-tactile -mx-4 rounded-[var(--radius-md)] px-4 py-5 transition-[opacity,background-color] first:pt-3"
+      :class="[
+        p.enabled === false ? 'opacity-70' : '',
+        store.highlightedProviderId === p.id ? 'bg-[var(--accent-wash)]/55' : '',
+      ]"
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
           <LSwitch
             :model-value="p.enabled !== false"
             :aria-label="`启用服务商 ${p.id}`"
@@ -202,7 +211,13 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
             type="text"
             aria-label="服务商标识"
             placeholder="provider_alias"
-            class="lunia-title lunia-heading-tactile h-[34px] w-44 rounded-[var(--radius-ctrl)] border border-transparent bg-transparent px-1.5 font-mono text-[length:var(--font-size-nav-1)] text-[var(--text-primary)] transition-[border-color,background-color,color] duration-[135ms] hover:border-[var(--border-default)] hover:bg-[var(--surface-panel)] focus:border-[var(--border-focus)] focus:bg-[var(--surface-panel)] focus:text-[var(--text-primary)] focus:outline-none"
+            :data-field-path="p.id.trim() ? `llm.providers.${p.id.trim()}` : 'llm.providers'"
+            class="lunia-title lunia-heading-tactile h-[34px] w-44 rounded-[var(--radius-ctrl)] border bg-transparent px-1.5 font-mono text-[length:var(--font-size-nav-1)] text-[var(--text-primary)] transition-[border-color,background-color,color] duration-[135ms] hover:bg-[var(--surface-panel)] focus:bg-[var(--surface-panel)] focus:outline-none"
+            :class="
+              providerIdError(p)
+                ? 'border-[var(--status-danger)] focus:border-[var(--status-danger)]'
+                : 'border-transparent hover:border-[var(--border-default)] focus:border-[var(--border-focus)]'
+            "
             @input="(e) => renameProviderId(p, (e.target as HTMLInputElement).value)"
           />
 
@@ -211,18 +226,20 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
           </span>
 
           <LStatusBadge tone="neutral" size="xs" mono>OpenAI Compatible</LStatusBadge>
-
           <LStatusBadge v-if="p.enabled === false" tone="neutral" size="xs">已禁用</LStatusBadge>
 
-          <LStatusBadge
-            v-for="(alias, aliasIdx) in modelsUsingProvider(p.id)"
-            :key="`${aliasIdx}-${alias}`"
-            data-tactile-chip="model-role"
-            tone="accent"
-            mono
+          <!-- Direct jump chips to models referencing this provider -->
+          <button
+            v-for="(m, aliasIdx) in modelsUsingProvider(p.id)"
+            :key="`${aliasIdx}-${m.alias}`"
+            type="button"
+            :title="`前往模型目录查看 ${m.alias || '未命名'} (${m.modelId || '未填写模型 ID'})`"
+            class="lunia-press inline-flex items-center gap-1 rounded-[var(--radius-tag)] bg-[var(--accent-wash)] px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-wash-hover)]"
+            @click="store.focusModelInCatalog(m.alias)"
           >
-            {{ alias || '未命名' }}
-          </LStatusBadge>
+            <span>{{ m.alias || '未命名' }}</span>
+            <span v-if="isActorChatModel(m.alias)" class="font-sans text-[10px] opacity-80">· 角色主模型</span>
+          </button>
         </div>
 
         <div class="flex items-center gap-1.5">
@@ -236,6 +253,16 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
           <span v-else-if="p.status === 'error'" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
             连通失败
           </span>
+
+          <LIconButton
+            :label="`为 ${p.id} 新建模型`"
+            tooltip="基于此服务商新建模型"
+            tone="subtle"
+            :disabled="p.enabled === false"
+            @click="store.addModelForProvider(p.id)"
+          >
+            <Plus class="h-4 w-4" :stroke-width="1.8" />
+          </LIconButton>
 
           <LButton
             variant="secondary"
@@ -258,11 +285,19 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
             <Code2 class="h-4 w-4" :stroke-width="1.8" />
           </LIconButton>
 
-          <LIconButton label="删除服务商" tooltip="删除" danger @click="removeProvider(p.id)">
+          <LIconButton label="删除服务商" tooltip="删除" danger @click="removeProvider(p)">
             <Trash2 class="h-4 w-4" :stroke-width="1.8" />
           </LIconButton>
         </div>
       </div>
+
+      <p
+        v-if="!isMockMode && providerIdError(p)"
+        role="alert"
+        class="mt-1.5 text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
+      >
+        {{ providerIdError(p) }}
+      </p>
 
       <Transition name="lunia-swap" mode="out-in">
         <LocalYamlFrame
@@ -289,14 +324,48 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
                 mono
                 placeholder="https://api.openai.com/v1"
                 :data-field-path="`llm.providers.${p.id}.base_url`"
-                :invalid="fieldIssue(`llm.providers.${p.id}.base_url`)?.severity === 'error'"
+                :invalid="Boolean(fieldIssue(`llm.providers.${p.id}.base_url`))"
               />
+              <p
+                v-if="fieldIssue(`llm.providers.${p.id}.base_url`)"
+                role="alert"
+                class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]"
+              >
+                {{ fieldIssue(`llm.providers.${p.id}.base_url`)?.message }}
+              </p>
             </label>
 
             <!-- Default Direct API Key UX (ephemeral memory-only mutation; NEVER stored in draftConfig) -->
             <div class="lunia-field space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[length:var(--font-size-body)] font-normal text-[var(--text-secondary)]">API Key</span>
+                <div class="inline-flex items-center gap-1">
+                  <span class="text-[length:var(--font-size-body)] font-normal text-[var(--text-secondary)]">API Key</span>
+                  <LHelpPopover
+                    :label="`查看 ${p.id} 密钥来源与环境变量说明`"
+                    title="密钥与环境变量优先级"
+                    side="top"
+                    align="start"
+                  >
+                    <p>
+                      当前来源：<span class="font-mono text-[var(--text-primary)]">{{ secretSourceLabel(p.secretSource) }}</span>。
+                    </p>
+                    <p v-if="!isMockMode">
+                      外部环境变量名（<code class="font-mono text-[var(--text-primary)]">api_key_env</code>）仅在磁盘
+                      <code class="font-mono text-[var(--text-primary)]">config.yaml</code> 中维护；本地密钥优先使用，清除本地密钥后可回落至对应进程环境变量。
+                    </p>
+                    <label v-else class="lunia-field block space-y-1.5 pt-1">
+                      <span class="block text-[var(--text-secondary)]">环境变量名称（api_key_env）</span>
+                      <LInput
+                        v-model="p.apiKeyEnv"
+                        size="md"
+                        mono
+                        placeholder="OPENAI_API_KEY"
+                        :data-field-path="`llm.providers.${p.id}.api_key_env`"
+                      />
+                    </label>
+                  </LHelpPopover>
+                </div>
+
                 <span
                   class="font-mono text-[length:var(--font-size-micro)]"
                   :class="p.apiKeyConfigured ? 'text-[var(--text-muted)]' : 'text-[var(--status-warning)]'"
@@ -379,47 +448,6 @@ function secretSourceLabel(source?: 'local' | 'environment' | 'none') {
                   取消
                 </LButton>
               </div>
-            </div>
-          </div>
-
-          <!-- Advanced Settings: Environment Variable Mode tucked away cleanly -->
-          <div class="pt-0.5">
-            <button
-              type="button"
-              :aria-expanded="advancedOpenIds.has(p.id)"
-              class="inline-flex items-center gap-1 text-[length:var(--font-size-sm)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-              @click="toggleAdvanced(p.id)"
-            >
-              <ChevronDown
-                class="h-3.5 w-3.5 transition-transform duration-150"
-                :class="advancedOpenIds.has(p.id) ? 'rotate-180' : ''"
-              />
-              <span>高级设置（环境变量模式）</span>
-            </button>
-
-            <div
-              v-if="advancedOpenIds.has(p.id)"
-              class="mt-2.5 rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-app)] px-3.5 py-3 text-[length:var(--font-size-sm)] text-[var(--text-secondary)]"
-            >
-              <template v-if="isMockMode">
-                <label class="lunia-field block max-w-sm space-y-1.5">
-                  <span class="block text-[var(--text-secondary)]">环境变量名称（api_key_env）</span>
-                  <LInput
-                    v-model="p.apiKeyEnv"
-                    size="md"
-                    mono
-                    placeholder="OPENAI_API_KEY"
-                    :data-field-path="`llm.providers.${p.id}.api_key_env`"
-                  />
-                </label>
-              </template>
-              <template v-else>
-                <p class="leading-[var(--leading-body)]">
-                  当前密钥来源：<span class="font-mono text-[var(--text-primary)]">{{ secretSourceLabel(p.secretSource) }}</span>。
-                  外部环境变量引用（<code class="font-mono text-[var(--text-primary)]">api_key_env</code>）仅在磁盘
-                  <code class="font-mono text-[var(--text-primary)]">config.yaml</code> 中维护；若存在本地密钥则优先使用，清除本地密钥后可回落至已配置的进程环境变量。
-                </p>
-              </template>
             </div>
           </div>
         </div>

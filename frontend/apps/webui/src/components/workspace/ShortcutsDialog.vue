@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { LDialog } from '@lunia/ui'
-import { isMockMode } from '@/config/runtimeMode'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 const store = useWorkspaceStore()
@@ -12,10 +11,8 @@ const groups = [
       { keys: 'Ctrl + K', label: '打开命令面板' },
       { keys: '?', label: '显示快捷键一览' },
       {
-        keys: isMockMode ? 'Alt + Q / W / E / R / T' : 'Alt + Q / W / E / T',
-        label: isMockMode
-          ? '切换 提示词 / 配置 / 日志 / 插件 / 设置'
-          : '切换 提示词 / 配置 / 日志 / 设置',
+        keys: 'Alt + Q / W / E / R / T',
+        label: '切换 角色 / 模型服务 / 平台接入 / 运行日志 / 设置',
       },
       { keys: 'Esc', label: '关闭浮层或检查器' },
     ],

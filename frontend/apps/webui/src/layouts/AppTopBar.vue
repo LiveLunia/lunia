@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Command,
   Eye,
+  FileCode2,
   GitCompare,
   HelpCircle,
   History,
@@ -12,15 +13,13 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Trash2,
+  Upload,
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { openKeys as studioOpenKeys } from '@lunia/studio/shell'
-import { LButton } from '@lunia/ui'
-import { LFloatingToolbar } from '@lunia/ui'
-import { LIconButton } from '@lunia/ui'
-import { LPopover } from '@lunia/ui'
-import { LTooltip } from '@lunia/ui'
+import { LButton, LFloatingToolbar, LIconButton, LPopover, LTooltip } from '@lunia/ui'
 import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
 import TokenBreakdownPopover from '@/components/workspace/TokenBreakdownPopover.vue'
 import { isMockMode } from '@/config/runtimeMode'
@@ -47,8 +46,28 @@ const system = useSystemStore()
 const runtime = useRuntimeStore()
 const toast = useToastStore()
 const historyOpen = ref(false)
+const restartPopoverOpen = ref(false)
+
 const isStudio = computed(() => props.section.startsWith('studio-'))
 const logsReady = computed(() => isMockMode || system.capabilities.logs)
+
+const isPromptMode = computed(
+  () => props.section === 'actor' && store.activeActorMode === 'prompts',
+)
+
+const isConfigMode = computed(
+  () =>
+    (props.section === 'actor' && store.activeActorMode === 'profile') ||
+    props.section === 'models' ||
+    props.section === 'platforms' ||
+    (props.section === 'settings' && store.activeSettingsTab === 'limits'),
+)
+
+const canQuickRestart = computed(
+  () =>
+    runtime.canControl &&
+    (runtime.status === 'running' || runtime.status === 'failed'),
+)
 
 async function probeManagement() {
   const ok = await system.probe()
@@ -98,6 +117,11 @@ function onClickConfigStatus() {
   const first = configErrors.value[0] ?? configWarnings.value[0]
   if (first) emit('jumpConfigIssue', first)
 }
+
+async function onRestartFromBanner() {
+  restartPopoverOpen.value = false
+  await runtime.control('restart')
+}
 </script>
 
 <template>
@@ -106,14 +130,68 @@ function onClickConfigStatus() {
     <div v-show="isStudio" id="primary" class="studio-scope flex items-center gap-1" />
 
     <Transition v-if="!isStudio" name="lunia-swap" mode="out-in">
-      <!-- PROMPTS ACTIONS -->
-      <div v-if="props.section === 'prompts'" key="prompts" class="flex items-center gap-1">
+      <!-- PROMPTS ACTIONS (under 角色 → 提示词) -->
+      <div v-if="isPromptMode" key="prompts" class="flex items-center gap-1">
         <template v-if="store.activePromptDoc || isMockMode">
           <TokenBreakdownPopover side="bottom" align="center" />
+
+          <LPopover
+            v-if="store.restartRequired"
+            v-model:open="restartPopoverOpen"
+            side="bottom"
+            align="center"
+            width-class="w-72"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                data-restart-required-pill="true"
+                class="lunia-press inline-flex h-[30px] items-center gap-1 rounded-[var(--radius-tag)] bg-[var(--status-warning-bg)] px-2.5 text-[length:var(--font-size-sm)] font-medium text-[var(--status-warning)] hover:opacity-90"
+              >
+                <RotateCw class="h-3 w-3" />
+                <span>需重启生效</span>
+              </button>
+            </template>
+            <div class="space-y-2.5 text-[length:var(--font-size-sm)] leading-[var(--leading-body)] text-[var(--text-secondary)]">
+              <div class="lunia-title text-[length:var(--font-size-ui)] text-[var(--text-primary)]">
+                变更待重启生效
+              </div>
+              <p>提示词或配置已写入磁盘，需重启正在运行的角色子进程以加载最新内容。</p>
+              <div v-if="canQuickRestart" class="flex justify-end pt-1">
+                <LButton
+                  variant="primary"
+                  size="sm"
+                  :loading="runtime.controlBusy"
+                  @click="onRestartFromBanner"
+                >
+                  <RotateCw v-if="!runtime.controlBusy" class="h-3.5 w-3.5" />
+                  <span>立即重启角色</span>
+                </LButton>
+              </div>
+              <p v-else class="text-[var(--text-muted)]">角色当前未运行，下次启动时将自动加载最新内容。</p>
+            </div>
+          </LPopover>
 
           <span class="mx-0.5 h-4 w-px bg-[var(--border-default)]" />
 
           <template v-if="store.activePromptDoc">
+            <LIconButton
+              label="导入提示词文件"
+              tooltip="导入 .md / .txt 到草稿"
+              @click="store.requestPromptImport()"
+            >
+              <Upload class="h-[var(--icon-sm)] w-[var(--icon-sm)]" :stroke-width="1.8" />
+            </LIconButton>
+
+            <LIconButton
+              v-if="store.activeOfficialPromptDefault !== null"
+              label="对比或恢复官方默认"
+              tooltip="官方默认模板"
+              @click="store.promptDefaultDialogOpen = true"
+            >
+              <FileCode2 class="h-[var(--icon-sm)] w-[var(--icon-sm)]" :stroke-width="1.8" />
+            </LIconButton>
+
             <LIconButton
               label="修改对比"
               tooltip="修改对比"
@@ -184,7 +262,7 @@ function onClickConfigStatus() {
               :disabled="!promptDirty"
               @click="savePrompt"
             >
-              {{ promptDirty ? '保存' : '已保存' }}
+              {{ store.savingPrompt ? '保存中…' : promptDirty ? '保存' : '已保存' }}
             </LButton>
           </LTooltip>
 
@@ -214,8 +292,8 @@ function onClickConfigStatus() {
         </LButton>
       </div>
 
-      <!-- CONFIG ACTIONS -->
-      <div v-else-if="props.section === 'config'" key="config" class="flex items-center gap-1">
+      <!-- CONFIG-BACKED ACTIONS (角色基本与回应 / 模型服务 / 平台接入 / 设置运行限制) -->
+      <div v-else-if="isConfigMode" key="config" class="flex items-center gap-1">
         <template v-if="store.draftConfig">
           <button
             v-if="configErrors.length > 0 || store.hasLocalYamlErrors"
@@ -237,12 +315,42 @@ function onClickConfigStatus() {
             <span>{{ configWarnings.length }} 项提示</span>
           </button>
 
-          <span
+          <LPopover
             v-if="store.restartRequired"
-            class="lunia-chip-tactile inline-flex h-[30px] items-center rounded-[var(--radius-tag)] bg-[var(--status-warning-bg)] px-2.5 text-[length:var(--font-size-sm)] font-medium text-[var(--status-warning)]"
+            v-model:open="restartPopoverOpen"
+            side="bottom"
+            align="center"
+            width-class="w-72"
           >
-            需重启生效
-          </span>
+            <template #trigger>
+              <button
+                type="button"
+                data-restart-required-pill="true"
+                class="lunia-press inline-flex h-[30px] items-center gap-1 rounded-[var(--radius-tag)] bg-[var(--status-warning-bg)] px-2.5 text-[length:var(--font-size-sm)] font-medium text-[var(--status-warning)] hover:opacity-90"
+              >
+                <RotateCw class="h-3 w-3" />
+                <span>需重启生效</span>
+              </button>
+            </template>
+            <div class="space-y-2.5 text-[length:var(--font-size-sm)] leading-[var(--leading-body)] text-[var(--text-secondary)]">
+              <div class="lunia-title text-[length:var(--font-size-ui)] text-[var(--text-primary)]">
+                变更待重启生效
+              </div>
+              <p>配置或提示词已写入磁盘，需重启正在运行的角色子进程以加载最新内容。</p>
+              <div v-if="canQuickRestart" class="flex justify-end pt-1">
+                <LButton
+                  variant="primary"
+                  size="sm"
+                  :loading="runtime.controlBusy"
+                  @click="onRestartFromBanner"
+                >
+                  <RotateCw v-if="!runtime.controlBusy" class="h-3.5 w-3.5" />
+                  <span>立即重启角色</span>
+                </LButton>
+              </div>
+              <p v-else class="text-[var(--text-muted)]">角色当前未运行，下次启动时将自动加载最新内容。</p>
+            </div>
+          </LPopover>
 
           <span
             v-if="configErrors.length > 0 || configWarnings.length > 0 || store.hasLocalYamlErrors || store.restartRequired"
@@ -284,7 +392,7 @@ function onClickConfigStatus() {
               :disabled="!canSaveConfig"
               @click="saveConfig"
             >
-              {{ store.configDirty ? '保存配置' : '已同步' }}
+              {{ store.savingConfig ? '保存中…' : store.configDirty ? '保存配置' : '已保存' }}
             </LButton>
           </LTooltip>
         </template>
@@ -361,7 +469,7 @@ function onClickConfigStatus() {
         </LButton>
       </div>
 
-      <!-- SETTINGS ACTIONS -->
+      <!-- SETTINGS ACTIONS (Security / Application status) -->
       <div v-else-if="props.section === 'settings'" key="settings" class="flex items-center gap-1.5">
         <span
           class="inline-flex h-[30px] items-center rounded-[var(--radius-tag)] px-2.5 text-[length:var(--font-size-sm)] font-medium"

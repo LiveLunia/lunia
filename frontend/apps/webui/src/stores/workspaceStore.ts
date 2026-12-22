@@ -33,10 +33,13 @@ import type {
   LogEntry,
   LogLevel,
   LuniaConfig,
+  ModelsSubSection,
+  PlatformSubSection,
   PromptDocument,
   PromptInjectionItem,
   PromptModuleId,
   RuntimeSnapshot,
+  SettingsSubSection,
   TurnTrace,
   ValidationResult,
 } from '@/types/lunia'
@@ -98,12 +101,27 @@ function toFloatOrNull(val: number | null | undefined): number | null {
   return Number(val)
 }
 
-/** Converts UI config draft into strict backend M3 Editable projection (extra="forbid", strict=True). */
+/** Converts UI config draft into strict backend M3/DEC-006/DEC-009 Editable projection (extra="forbid", strict=True). */
 export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
+  const accountId = config.napcat.accountId.trim()
   return {
     napcat: {
       adapter_id: String(config.napcat.adapterId),
       url: String(config.napcat.url),
+      account_id: accountId ? accountId : null,
+      event_filter:
+        config.napcat.eventFilter === null
+          ? null
+          : {
+              groups:
+                config.napcat.eventFilter.groups === null
+                  ? null
+                  : config.napcat.eventFilter.groups.map((v) => String(v)),
+              private:
+                config.napcat.eventFilter.private === null
+                  ? null
+                  : config.napcat.eventFilter.private.map((v) => String(v)),
+            },
     },
     llm: {
       providers: Object.fromEntries(
@@ -138,6 +156,12 @@ export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
         private_allowlist: config.actor.response.privateAllowlist.map((v) => String(v)),
         group_trigger: String(config.actor.response.groupTrigger),
       },
+      policy: {
+        groups: { ...config.actor.policy.groups },
+        private: { ...config.actor.policy.private },
+        ignore_prefixes: config.actor.policy.ignorePrefixes.map((v) => String(v)),
+        ignore_patterns: config.actor.policy.ignorePatterns.map((v) => String(v)),
+      },
     },
     harness: {
       max_turns: Math.max(1, Math.trunc(Number(config.harness.maxTurns) || 1)),
@@ -145,18 +169,28 @@ export function toBackendEditable(config: LuniaConfig): BackendEditableConfig {
   }
 }
 
-/** Maps backend M3 Snapshot (config + masked secrets) into UI LuniaConfig. */
+/** Maps backend Snapshot (config + masked secrets) into UI LuniaConfig. */
 export function fromBackendConfigSnapshot(
   snap: BackendConfigSnapshot,
   prev?: LuniaConfig | null,
 ): LuniaConfig {
   const napSecret = snap.secrets.napcat
   const prevProviders = new Map((prev?.llm.providers ?? []).map((p) => [p.id, p]))
+  const ef = snap.config.napcat.event_filter
+  const pol = snap.config.actor.policy
 
   return {
     napcat: {
       adapterId: snap.config.napcat.adapter_id,
       url: snap.config.napcat.url,
+      accountId: snap.config.napcat.account_id ?? '',
+      eventFilter:
+        ef === null || ef === undefined
+          ? null
+          : {
+              groups: ef.groups === null ? null : [...ef.groups],
+              private: ef.private === null ? null : [...ef.private],
+            },
       tokenSource: napSecret?.source === 'environment' ? 'env' : 'local',
       secretSource: napSecret?.source ?? 'none',
       tokenEnv: '',
@@ -209,6 +243,12 @@ export function fromBackendConfigSnapshot(
       response: {
         privateAllowlist: [...snap.config.actor.response.private_allowlist],
         groupTrigger: snap.config.actor.response.group_trigger,
+      },
+      policy: {
+        groups: { ...(pol?.groups ?? {}) },
+        private: { ...(pol?.private ?? {}) },
+        ignorePrefixes: [...(pol?.ignore_prefixes ?? [])],
+        ignorePatterns: [...(pol?.ignore_patterns ?? [])],
       },
     },
   }
@@ -394,7 +434,15 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const savedConfig = ref<LuniaConfig | null>(null)
   const draftConfig = ref<LuniaConfig | null>(null)
   const configRevision = ref(isMockMode ? 'rev_0001_a84f' : '')
+  const actorIdLocked = ref(false)
+  const legacyFilter = ref(false)
   const activeConfigSection = ref<ConfigDomainSection>('providers')
+  const activeActorMode = ref<'profile' | 'prompts'>('prompts')
+  const activeModelsTab = ref<ModelsSubSection>('providers')
+  const activePlatformTab = ref<PlatformSubSection>('napcat')
+  const activeSettingsTab = ref<SettingsSubSection>('security')
+  const highlightedModelAlias = ref<string | null>(null)
+  const highlightedProviderId = ref<string | null>(null)
   const configDiffOpen = ref(false)
   const localYamlDrafts = ref<Record<string, { open: boolean; text: string; error: string | null }>>({})
   /**
@@ -407,10 +455,19 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
   const lastConfigSavedAt = ref<string | null>(null)
 
   const prompts = ref<PromptDocument[]>([])
+  const officialPromptDefaults = ref<Partial<Record<BackendPromptName, string>>>({})
   const injections = ref<PromptInjectionItem[]>([])
   const savedInjections = ref<PromptInjectionItem[]>([])
   const activePromptId = ref<PromptModuleId>(isMockMode ? 'personality' : 'system')
   const promptDiffOpen = ref(false)
+  const promptDefaultDialogOpen = ref(false)
+  const promptImportTrigger = ref(0)
+  const pendingPromptJump = ref<{
+    promptId: Exclude<PromptModuleId, 'injections'>
+    line: number
+    seq: number
+  } | null>(null)
+  let promptJumpSeq = 0
   const savingPrompt = ref(false)
   const previewHasImages = ref(true)
   const previewObserving = ref(false)
@@ -495,6 +552,17 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     Object.values(secretMutations.value).some((m) => m.action !== 'keep'),
   )
 
+  function syncOfficialDefaultsFromResponse(res: BackendPromptsResponse) {
+    const next: Partial<Record<BackendPromptName, string>> = {}
+    for (const name of PROMPT_ORDER) {
+      const def = res.prompts[name]?.default_content
+      if (typeof def === 'string') {
+        next[name] = def
+      }
+    }
+    officialPromptDefaults.value = next
+  }
+
   async function loadBackendConfigData(): Promise<boolean> {
     if (isMockMode || !system.capabilities.config_read) return false
     loadingConfig.value = true
@@ -505,6 +573,8 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       savedConfig.value = cloneDeep(mapped)
       draftConfig.value = cloneDeep(mapped)
       configRevision.value = snap.revision
+      actorIdLocked.value = snap.actor_id_locked === true
+      legacyFilter.value = snap.legacy_filter === true
       restartRequired.value = snap.restart_required
       localYamlDrafts.value = {}
       clearAllTransientSecrets()
@@ -524,6 +594,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     try {
       const res = await fetchBackendPrompts()
       prompts.value = fromBackendPromptsResponse(res, prompts.value)
+      syncOfficialDefaultsFromResponse(res)
       configRevision.value = res.revision
       restartRequired.value = res.restart_required
       if (activePromptId.value === 'injections') {
@@ -770,12 +841,17 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     savedConfig.value = null
     draftConfig.value = null
     configRevision.value = ''
+    actorIdLocked.value = false
+    legacyFilter.value = false
     configLoadError.value = null
     prompts.value = []
+    officialPromptDefaults.value = {}
     promptsLoadError.value = null
     localYamlDrafts.value = {}
     restartRequired.value = false
     promptDiffOpen.value = false
+    promptDefaultDialogOpen.value = false
+    pendingPromptJump.value = null
     configDiffOpen.value = false
     logs.value = []
     pausedBuffer.value = []
@@ -890,6 +966,25 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     if (activePromptId.value === 'injections' && isMockMode) return null
     return prompts.value.find((p) => p.id === activePromptId.value) ?? prompts.value[0] ?? null
   })
+
+  const activeOfficialPromptDefault = computed<string | null>(() => {
+    const doc = activePromptDoc.value
+    if (!doc) return null
+    const val = officialPromptDefaults.value[doc.id]
+    return typeof val === 'string' ? val : null
+  })
+
+  const hasActorDirty = computed(
+    () => dirtyConfigSections.value.has('actor') || dirtyPromptIds.value.size > 0,
+  )
+
+  const hasModelsDirty = computed(
+    () => dirtyConfigSections.value.has('providers') || dirtyConfigSections.value.has('models'),
+  )
+
+  const hasPlatformsDirty = computed(() => dirtyConfigSections.value.has('napcat'))
+
+  const hasSettingsLimitsDirty = computed(() => dirtyConfigSections.value.has('harness'))
 
   const assembledPreview = computed(() =>
     luniaService.assemblePromptPreview(prompts.value, isMockMode ? injections.value : [], {
@@ -1066,6 +1161,8 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
           savedConfig.value = cloneDeep(mapped)
           draftConfig.value = cloneDeep(mapped)
           configRevision.value = latestSnap.revision
+          actorIdLocked.value = latestSnap.actor_id_locked === true
+          legacyFilter.value = latestSnap.legacy_filter === true
           restartRequired.value = latestSnap.restart_required
         }
         lastConfigSavedAt.value = formatShortClock()
@@ -1132,12 +1229,20 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        markRevisionConflict(err.message)
-        toast.push({
-          title: '配置存在修订冲突',
-          detail: '磁盘或外部已修改配置，请先重新加载后再保存',
-          tone: 'warning',
-        })
+        if (err.code === 'actor_id_locked') {
+          toast.push({
+            title: '角色 ID 已固定',
+            detail: err.message || '角色标识首次保存后不可修改，仅可修改角色名称',
+            tone: 'error',
+          })
+        } else {
+          markRevisionConflict(err.message)
+          toast.push({
+            title: '配置存在修订冲突',
+            detail: '磁盘或外部已修改配置，请先重新加载后再保存',
+            tone: 'warning',
+          })
+        }
       } else {
         toast.push({ title: '保存失败', detail: err instanceof Error ? err.message : String(err), tone: 'error' })
       }
@@ -1247,6 +1352,7 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
           preserveDirty: true,
           savedId: id,
         })
+        syncOfficialDefaultsFromResponse(res)
         clearRevisionConflict()
         toast.push({
           title: `已保存 ${doc.shortLabel}`,
@@ -1296,6 +1402,120 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     if (!doc) return
     doc.content = doc.savedContent
     toast.push({ title: `已撤销 ${doc.shortLabel} 的更改`, tone: 'neutral' })
+  }
+
+  function applyImportedPrompt(id: PromptDocument['id'], fileName: string, content: string): boolean {
+    const doc = prompts.value.find((p) => p.id === id)
+    if (!doc) return false
+    if (doc.content === content) {
+      toast.push({ title: '导入内容与当前草稿一致', detail: fileName, tone: 'neutral' })
+      return false
+    }
+    doc.content = content
+    promptDiffOpen.value = doc.content !== doc.savedContent
+    toast.push({
+      title: `已导入 ${fileName} 到编辑草稿`,
+      detail: '尚未写入磁盘，请审阅差异后点击「保存」或「撤销」',
+      tone: 'success',
+    })
+    return true
+  }
+
+  function applyOfficialPromptDefault(id: PromptDocument['id'], defaultContent: string): boolean {
+    const doc = prompts.value.find((p) => p.id === id)
+    if (!doc) return false
+    if (doc.content === defaultContent) {
+      toast.push({ title: '当前草稿已与官方默认一致', tone: 'neutral' })
+      return false
+    }
+    doc.content = defaultContent
+    promptDiffOpen.value = doc.content !== doc.savedContent
+    toast.push({
+      title: `已恢复 ${doc.shortLabel} 官方默认到草稿`,
+      detail: '尚未写入磁盘，请确认后点击「保存」或「撤销」',
+      tone: 'success',
+    })
+    return true
+  }
+
+  function requestPromptImport() {
+    promptImportTrigger.value += 1
+  }
+
+  function requestPromptJump(promptId: Exclude<PromptModuleId, 'injections'>, line = 1) {
+    activeActorMode.value = 'prompts'
+    activePromptId.value = promptId
+    promptDiffOpen.value = false
+    promptJumpSeq += 1
+    pendingPromptJump.value = { promptId, line: Math.max(1, Math.trunc(line)), seq: promptJumpSeq }
+  }
+
+  function selectActorProfile() {
+    activeActorMode.value = 'profile'
+    activeConfigSection.value = 'actor'
+    configDiffOpen.value = false
+  }
+
+  function selectPromptModule(id: PromptModuleId) {
+    activeActorMode.value = 'prompts'
+    activePromptId.value = id
+    if (id === 'injections') promptDiffOpen.value = false
+  }
+
+  function selectModelsTab(tab: ModelsSubSection) {
+    activeModelsTab.value = tab
+    activeConfigSection.value = tab
+    configDiffOpen.value = false
+  }
+
+  function selectPlatformTab(tab: PlatformSubSection) {
+    activePlatformTab.value = tab
+    activeConfigSection.value = tab
+    configDiffOpen.value = false
+  }
+
+  function selectSettingsTab(tab: SettingsSubSection) {
+    activeSettingsTab.value = tab
+    if (tab === 'limits') {
+      activeConfigSection.value = 'harness'
+    }
+    configDiffOpen.value = false
+  }
+
+  function focusModelInCatalog(alias: string) {
+    selectModelsTab('models')
+    highlightedModelAlias.value = alias
+    window.setTimeout(() => {
+      if (highlightedModelAlias.value === alias) highlightedModelAlias.value = null
+    }, 2200)
+  }
+
+  function focusProviderInCatalog(providerId: string) {
+    selectModelsTab('providers')
+    highlightedProviderId.value = providerId
+    window.setTimeout(() => {
+      if (highlightedProviderId.value === providerId) highlightedProviderId.value = null
+    }, 2200)
+  }
+
+  function addModelForProvider(providerId?: string) {
+    if (!draftConfig.value) return
+    const targetProvider =
+      providerId ||
+      draftConfig.value.llm.providers.find((p) => p.enabled !== false)?.id ||
+      draftConfig.value.llm.providers[0]?.id ||
+      'deepseek'
+    const existingAliases = new Set(draftConfig.value.llm.models.map((m) => m.alias))
+    let idx = draftConfig.value.llm.models.length + 1
+    while (existingAliases.has(`model_${idx}`)) idx += 1
+    const alias = `model_${idx}`
+    draftConfig.value.llm.models.push({
+      alias,
+      provider: targetProvider,
+      modelId: '',
+      generation: { temperature: null, max_tokens: null, reasoning_effort: null },
+    })
+    focusModelInCatalog(alias)
   }
 
   function restorePromptVersion(id: PromptDocument['id'], versionId: string) {
@@ -1465,12 +1685,24 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     savedConfig,
     draftConfig,
     configRevision,
+    actorIdLocked,
+    legacyFilter,
     savedYaml,
     liveDraftYaml,
     configValidation,
     configDirty,
     dirtyConfigSections,
+    hasActorDirty,
+    hasModelsDirty,
+    hasPlatformsDirty,
+    hasSettingsLimitsDirty,
     activeConfigSection,
+    activeActorMode,
+    activeModelsTab,
+    activePlatformTab,
+    activeSettingsTab,
+    highlightedModelAlias,
+    highlightedProviderId,
     configDiffOpen,
     localYamlDrafts,
     hasLocalYamlErrors,
@@ -1487,12 +1719,17 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     lastConfigSavedAt,
     activeChatModel,
     prompts,
+    officialPromptDefaults,
     injections,
     injectionsDirty,
     dirtyPromptIds,
     activePromptId,
     activePromptDoc,
+    activeOfficialPromptDefault,
     promptDiffOpen,
+    promptDefaultDialogOpen,
+    promptImportTrigger,
+    pendingPromptJump,
     savingPrompt,
     previewHasImages,
     previewObserving,
@@ -1539,6 +1776,18 @@ export const useWorkspaceStore = defineStore('lunia-workspace', () => {
     saveConfig,
     testProvider,
     updatePromptContent,
+    applyImportedPrompt,
+    applyOfficialPromptDefault,
+    requestPromptImport,
+    requestPromptJump,
+    selectActorProfile,
+    selectPromptModule,
+    selectModelsTab,
+    selectPlatformTab,
+    selectSettingsTab,
+    focusModelInCatalog,
+    focusProviderInCatalog,
+    addModelForProvider,
     savePromptDoc,
     revertPromptDoc,
     restorePromptVersion,

@@ -15,19 +15,25 @@ import { useSystemStore } from '@/stores/systemStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import type { ConfigDomainSection, ValidationIssue } from '@/types/lunia'
 
+const props = defineProps<{
+  sectionOverride?: ConfigDomainSection
+}>()
+
 const store = useWorkspaceStore()
 const system = useSystemStore()
 
 const sectionMeta: Record<ConfigDomainSection, { title: string; yamlKey: string }> = {
-  providers: { title: '模型服务商', yamlKey: 'llm.providers' },
-  models: { title: '模型路由', yamlKey: 'llm.models' },
-  actor: { title: '角色与回应', yamlKey: 'actor' },
-  napcat: { title: '平台接入', yamlKey: 'napcat' },
-  harness: { title: '运行上限', yamlKey: 'harness' },
+  providers: { title: '服务商', yamlKey: 'llm.providers' },
+  models: { title: '模型目录', yamlKey: 'llm.models' },
+  actor: { title: '基本与回应', yamlKey: 'actor' },
+  napcat: { title: 'QQ · NapCat 连接', yamlKey: 'napcat' },
+  harness: { title: '框架运行限制', yamlKey: 'harness' },
 }
 
 const configReady = computed(() => isMockMode || system.capabilities.config_read)
-const currentSection = computed(() => store.activeConfigSection)
+const currentSection = computed<ConfigDomainSection>(
+  () => props.sectionOverride ?? store.activeConfigSection,
+)
 const currentMeta = computed(() => sectionMeta[currentSection.value])
 const sectionErrors = computed(() =>
   store.configValidation.issues.filter(
@@ -89,20 +95,7 @@ function addProvider() {
 }
 
 function addModel() {
-  if (!store.draftConfig) return
-  const enabledProvider =
-    store.draftConfig.llm.providers.find((p) => p.enabled !== false)?.id ??
-    store.draftConfig.llm.providers[0]?.id ??
-    'deepseek'
-  const existingAliases = new Set(store.draftConfig.llm.models.map((m) => m.alias))
-  let idx = store.draftConfig.llm.models.length + 1
-  while (existingAliases.has(`model_${idx}`)) idx += 1
-  store.draftConfig.llm.models.push({
-    alias: `model_${idx}`,
-    provider: enabledProvider,
-    modelId: 'deepseek-chat',
-    generation: { temperature: 0.7, max_tokens: 1024, reasoning_effort: null },
-  })
+  store.addModelForProvider()
 }
 
 function focusField(issue: ValidationIssue) {
@@ -198,7 +191,7 @@ defineExpose({ focusField })
     </div>
 
     <template v-else>
-      <div class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-8 py-5">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-8 py-5">
         <div class="flex items-baseline gap-3">
           <h1 class="lunia-title lunia-heading-tactile text-[length:var(--font-size-h1)] leading-[var(--leading-tight)] text-[var(--text-primary)]">
             {{ currentMeta.title }}

@@ -142,12 +142,18 @@ describe('v0.2.x WebUI polish regressions', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/login', name: 'login', component: LoginView },
-        { path: '/prompts', name: 'prompts', component: { template: '<div />' } },
+        { path: '/actor', name: 'actor', component: { template: '<div />' } },
       ],
     })
     await router.push('/login')
     await router.isReady()
-    const loginApp = createApp(LoginView)
+    const loginApp = createApp(
+      defineComponent({
+        setup() {
+          return () => h(TooltipProvider, null, { default: () => h(LoginView) })
+        },
+      }),
+    )
     loginApp.use(pinia)
     loginApp.use(router)
     loginApp.mount(loginHost)
@@ -175,11 +181,11 @@ describe('v0.2.x WebUI polish regressions', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/prompts', component: { template: '<div />' } },
+        { path: '/actor', component: { template: '<div />' } },
         { path: '/login', component: { template: '<div />' } },
       ],
     })
-    await router.push('/prompts')
+    await router.push('/actor')
     await router.isReady()
 
     const runtime = useRuntimeStore()
@@ -191,7 +197,7 @@ describe('v0.2.x WebUI polish regressions', () => {
         setup() {
           return () =>
             h(TooltipProvider, null, {
-              default: () => h(AppLeftNav, { section: 'prompts' }),
+              default: () => h(AppLeftNav, { section: 'actor' }),
             })
         },
       }),
@@ -246,7 +252,7 @@ describe('v0.2.x WebUI polish regressions', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/prompts', name: 'prompts', meta: { section: 'prompts' }, component: AppShell },
+        { path: '/actor', name: 'actor', meta: { section: 'actor' }, component: AppShell },
         { path: '/runtime', name: 'runtime', meta: { section: 'runtime' }, component: AppShell },
         { path: '/login', name: 'login', component: { template: '<div />' } },
       ],

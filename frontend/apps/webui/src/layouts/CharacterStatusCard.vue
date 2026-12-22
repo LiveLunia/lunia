@@ -204,10 +204,17 @@ async function onRetryService() {
       </div>
 
       <div
-        v-if="runtime.status === 'stopping'"
-        class="rounded-[var(--radius-ctrl)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-3 py-2 text-[length:var(--font-size-sm)] leading-[var(--leading-body)] text-[var(--status-warning)]"
+        v-if="runtime.pendingActionMessage"
+        role="status"
+        class="flex items-start gap-2 rounded-[var(--radius-ctrl)] border px-3 py-2 text-[length:var(--font-size-sm)] leading-[var(--leading-body)]"
+        :class="
+          runtime.status === 'stopping' || runtime.pendingAction === 'abort'
+            ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+            : 'border-[var(--status-starting-border)] bg-[var(--status-starting-bg)] text-[var(--status-starting-text)]'
+        "
       >
-        正在优雅停止角色进程，再次点击可强制终止。
+        <Loader2 class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />
+        <span>{{ runtime.pendingActionMessage }}</span>
       </div>
 
       <div

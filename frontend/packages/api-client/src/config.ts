@@ -23,9 +23,16 @@ export interface BackendLLM {
   models: Record<string, BackendModel>
 }
 
+export interface BackendNapCatEventFilter {
+  groups: string[] | null
+  private: string[] | null
+}
+
 export interface BackendNapCat {
   adapter_id: string
   url: string
+  account_id?: string | null
+  event_filter?: BackendNapCatEventFilter | null
 }
 
 export interface BackendResponsePolicy {
@@ -33,11 +40,21 @@ export interface BackendResponsePolicy {
   group_trigger: string
 }
 
+export type BackendActorPolicyMode = 'blocked' | 'listen' | 'interact'
+
+export interface BackendActorPolicy {
+  groups: Record<string, BackendActorPolicyMode>
+  private: Record<string, BackendActorPolicyMode>
+  ignore_prefixes: string[]
+  ignore_patterns: string[]
+}
+
 export interface BackendActor {
   id: string
   name: string
   chat_model: string
   response: BackendResponsePolicy
+  policy?: BackendActorPolicy
 }
 
 export interface BackendHarness {
@@ -64,6 +81,8 @@ export interface BackendConfigSnapshot {
   config: BackendEditableConfig
   secrets: Record<string, BackendSecretState>
   restart_required: boolean
+  actor_id_locked?: boolean
+  legacy_filter?: boolean
 }
 
 export type BackendPromptName = 'system' | 'personality' | 'perception' | 'xmlite'
@@ -72,6 +91,8 @@ export type BackendPromptSource = 'inline' | 'file' | 'inactive'
 export interface BackendPromptItem {
   content: string
   source: BackendPromptSource
+  /** Optional forward-compatible official template field when provided by backend. */
+  default_content?: string | null
 }
 
 export interface BackendPromptsResponse {
@@ -138,5 +159,16 @@ export function saveBackendPrompt(
   return requestJson<BackendPromptsResponse>('/prompts', {
     method: 'PUT',
     body: { revision, name, content },
+  })
+}
+
+export function restoreBackendPrompt(
+  revision: string,
+  name: BackendPromptName,
+  confirm = true,
+): Promise<BackendPromptsResponse> {
+  return requestJson<BackendPromptsResponse>('/prompts/restore', {
+    method: 'POST',
+    body: { revision, name, confirm },
   })
 }

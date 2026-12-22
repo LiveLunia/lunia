@@ -14,6 +14,7 @@ import LoginView from '@/features/auth/LoginView.vue'
 import { useAuthStore } from '@/stores/authStore'
 import { useRuntimeStore } from '@/stores/runtimeStore'
 import { useSystemStore } from '@/stores/systemStore'
+import { useToastStore } from '@/stores/toastStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 const FULL_CAPABILITIES = {
@@ -173,6 +174,22 @@ describe('Official-mode offline recovery, BFCache lifecycle, and install-mode he
         if (!state.authenticated) return jsonRes({ code: 'unauthorized', message: '未登录' }, 401)
         return jsonRes(state.runtimePayload)
       }
+      if (url.endsWith('/runtime/start')) {
+        state.runtimePayload = { ...state.runtimePayload, status: 'starting', error: null }
+        return jsonRes(state.runtimePayload)
+      }
+      if (url.endsWith('/runtime/stop')) {
+        state.runtimePayload = { ...state.runtimePayload, status: 'stopping' }
+        return jsonRes(state.runtimePayload)
+      }
+      if (url.endsWith('/runtime/abort')) {
+        state.runtimePayload = { ...state.runtimePayload, status: 'stopped', uptime_seconds: 0 }
+        return jsonRes(state.runtimePayload)
+      }
+      if (url.endsWith('/runtime/restart')) {
+        state.runtimePayload = { ...state.runtimePayload, status: 'stopping' }
+        return jsonRes(state.runtimePayload)
+      }
       if (url.endsWith('/config')) return jsonRes(SAMPLE_CONFIG_SNAPSHOT)
       if (url.endsWith('/prompts')) return jsonRes(SAMPLE_PROMPTS_SNAPSHOT)
       if (url.endsWith('/turns')) return jsonRes([])
@@ -185,12 +202,12 @@ describe('Official-mode offline recovery, BFCache lifecycle, and install-mode he
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/prompts', name: 'prompts', component: { template: '<div>prompts</div>' }, meta: { section: 'prompts' } },
-        { path: '/config', name: 'config', component: { template: '<div>config</div>' }, meta: { section: 'config' } },
+        { path: '/actor', name: 'actor', component: { template: '<div>actor</div>' }, meta: { section: 'actor' } },
+        { path: '/models', name: 'models', component: { template: '<div>models</div>' }, meta: { section: 'models' } },
         { path: '/login', name: 'login', component: LoginView },
       ],
     })
-    await router.push('/prompts')
+    await router.push('/actor')
     await router.isReady()
 
     const system = useSystemStore()
@@ -384,17 +401,82 @@ describe('Official-mode offline recovery, BFCache lifecycle, and install-mode he
     await router.push('/login')
     await flushMicrotasks()
 
-    const helpBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('首次获取密码或忘记密码'),
-    )
-    expect(helpBtn).toBeDefined()
+    const helpBtn = host.querySelector<HTMLButtonElement>('button[aria-label="首次获取密码或忘记密码"]')
+    expect(helpBtn).not.toBeNull()
     helpBtn!.click()
-    await nextTick()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushMicrotasks(8)
 
-    const text = host.textContent ?? ''
+    const text = document.body.textContent ?? ''
     expect(text).toContain('lunia reset-password')
     expect(text).not.toContain('uv run lunia reset-password')
     expect(text).toContain('--home')
     expect(text).toContain('LUNIA_HOME')
+  })
+
+  it('reports real process and terminal states for official-mode runtime start/fail/restart without mistaking HTTP acceptance for started', async () => {
+    const state: {
+      offline: boolean
+      authenticated: boolean
+      runtimePayload: Record<string, unknown>
+      counts: Record<string, number>
+    } = {
+      offline: false,
+      authenticated: true,
+      runtimePayload: {
+        status: 'stopped',
+        actor: null,
+        uptime_seconds: 0,
+        platforms: [],
+        active_chat_model: null,
+        error: null,
+      },
+      counts: {},
+    }
+    const { runtime, workspace } = await mountOfficialApp(state)
+    const toast = useToastStore()
+    workspace.restartRequired = true
+
+    // 1. Start accepted -> returns `starting` (must NOT claim started yet)
+    await runtime.control('start')
+    expect(runtime.status).toBe('starting')
+    expect(toast.items.some((t) => t.title === '正在启动角色…')).toBe(true)
+    expect(toast.items.some((t) => t.title === '角色已启动')).toBe(false)
+    expect(workspace.restartRequired).toBe(true)
+
+    // 2. Subsequent fast poll settles into `running` -> emits terminal started toast & clears restartRequired
+    state.runtimePayload = {
+      status: 'running',
+      actor: { name: 'Lunia' },
+      uptime_seconds: 1,
+      platforms: [{ name: 'QQ · NapCat', connected: true }],
+      active_chat_model: 'mock-model',
+      error: null,
+    }
+    await vi.advanceTimersByTimeAsync(850)
+    await flushMicrotasks()
+    expect(runtime.status).toBe('running')
+    expect(toast.items.some((t) => t.title === '角色已启动')).toBe(true)
+    expect(workspace.restartRequired).toBe(false)
+
+    // 3. Restart accepted (`stopping` -> `failed`) emits explicit restart failure toast
+    workspace.restartRequired = true
+    await runtime.control('restart')
+    expect(runtime.status).toBe('stopping')
+    expect(toast.items.some((t) => t.title === '正在重启角色…')).toBe(true)
+
+    state.runtimePayload = {
+      status: 'failed',
+      actor: null,
+      uptime_seconds: 0,
+      platforms: [],
+      active_chat_model: null,
+      error: 'NapCat handshake refused',
+    }
+    await vi.advanceTimersByTimeAsync(850)
+    await flushMicrotasks()
+    expect(runtime.status).toBe('failed')
+    expect(toast.items.some((t) => t.title === '角色重启失败' && t.detail === 'NapCat handshake refused')).toBe(true)
+    expect(workspace.restartRequired).toBe(true)
   })
 })

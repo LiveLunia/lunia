@@ -2,7 +2,8 @@
 import { AlertCircle, Eye, EyeOff, KeyRound, LogOut } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { LButton, LInput, LStatusBadge } from '@lunia/ui'
+import { LButton, LHelpPopover, LInput, LStatusBadge } from '@lunia/ui'
+import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
 import { isMockMode } from '@/config/runtimeMode'
 import { useAuthStore } from '@/stores/authStore'
 import { useRuntimeStore } from '@/stores/runtimeStore'
@@ -40,6 +41,12 @@ function wipePasswordInputs() {
 }
 
 const canChangePassword = computed(() => isMockMode || (system.isConnected && system.capabilities.auth))
+
+const pageMeta = computed(() =>
+  workspace.activeSettingsTab === 'application'
+    ? { title: '服务状态', tag: isMockMode ? '开发模拟模式' : 'Application · 同源管理服务' }
+    : { title: '安全与认证', tag: isMockMode ? '开发模拟模式' : '单管理员会话' },
+)
 
 const capabilityRows = computed(() => [
   { key: 'auth', label: '管理认证与会话', ready: system.capabilities.auth },
@@ -107,27 +114,42 @@ async function onLogout() {
     <div class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-8 py-5">
       <div class="flex items-baseline gap-3">
         <h1 class="lunia-title lunia-heading-tactile text-[length:var(--font-size-h1)] leading-[var(--leading-tight)] text-[var(--text-primary)]">
-          管理设置
+          {{ pageMeta.title }}
         </h1>
         <span class="lunia-ink-tactile font-mono text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-          {{ isMockMode ? '开发模拟模式' : '同源管理服务' }}
+          {{ pageMeta.tag }}
         </span>
       </div>
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-8 py-6">
-      <div class="max-w-[600px] divide-y divide-[var(--border-subtle)]">
-        <!-- 1. Change Admin Password -->
+      <!-- Tab: Security & Authentication -->
+      <div
+        v-if="workspace.activeSettingsTab !== 'application'"
+        class="max-w-[600px] divide-y divide-[var(--border-subtle)]"
+      >
         <section class="pb-7">
-          <div class="flex items-center gap-2">
-            <KeyRound class="h-4 w-4 text-[var(--text-muted)]" :stroke-width="1.8" />
-            <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
-              修改管理密码
-            </h2>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <KeyRound class="h-4 w-4 text-[var(--text-muted)]" :stroke-width="1.8" />
+              <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
+                修改管理密码
+              </h2>
+              <LHelpPopover label="查看忘记密码与重置说明" title="忘记密码或重置" side="bottom" align="start">
+                <p>修改成功后将撤销所有已登录会话，需使用新密码重新登录。</p>
+                <div class="flex items-center justify-between gap-2 rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-app)] px-2.5 py-1.5">
+                  <code class="truncate font-mono text-[length:var(--font-size-micro)] text-[var(--text-primary)]">
+                    lunia reset-password
+                  </code>
+                  <CopyIconButton text="lunia reset-password" tooltip="复制重置命令" toast-title="已复制命令" size="sm" />
+                </div>
+                <p class="text-[var(--text-muted)]">
+                  若使用自定义 Home（<code class="font-mono text-[var(--text-secondary)]">--home</code> 或
+                  <code class="font-mono text-[var(--text-secondary)]">LUNIA_HOME</code>），请指定相同的工作空间。
+                </p>
+              </LHelpPopover>
+            </div>
           </div>
-          <p class="mt-1.5 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-            修改成功后将撤销所有已登录会话，需使用新密码重新登录。
-          </p>
 
           <div
             v-if="formError"
@@ -164,7 +186,7 @@ async function onLogout() {
                   <Eye v-else class="h-4 w-4" :stroke-width="1.8" />
                 </button>
               </div>
-              <p v-if="fieldError?.field === 'currentPassword'" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
+              <p v-if="fieldError?.field === 'currentPassword'" role="alert" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
                 {{ fieldError.message }}
               </p>
             </label>
@@ -195,7 +217,7 @@ async function onLogout() {
                     <Eye v-else class="h-4 w-4" :stroke-width="1.8" />
                   </button>
                 </div>
-                <p v-if="fieldError?.field === 'newPassword'" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
+                <p v-if="fieldError?.field === 'newPassword'" role="alert" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
                   {{ fieldError.message }}
                 </p>
               </label>
@@ -225,20 +247,13 @@ async function onLogout() {
                     <Eye v-else class="h-4 w-4" :stroke-width="1.8" />
                   </button>
                 </div>
-                <p v-if="fieldError?.field === 'confirmPassword'" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
+                <p v-if="fieldError?.field === 'confirmPassword'" role="alert" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
                   {{ fieldError.message }}
                 </p>
               </label>
             </div>
 
-            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <span class="text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-                忘记密码可执行
-                <code class="rounded-[var(--radius-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)] text-[var(--text-secondary)]">
-                  lunia reset-password
-                </code>
-                （自定义 Home 需指定相同工作空间）
-              </span>
+            <div class="flex justify-end pt-1">
               <LButton
                 type="submit"
                 variant="primary"
@@ -252,22 +267,46 @@ async function onLogout() {
           </form>
         </section>
 
-        <!-- 2. Management Service & Capabilities (Real M0) -->
-        <section class="py-7">
-          <div>
-            <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
-              管理服务与接口状态
-            </h2>
-            <p class="mt-1 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-              <span v-if="system.managementStatus === 'connected'">
-                已连接管理服务<span v-if="system.lastCheckedAt"> · 最近探测 {{ system.lastCheckedAt }}</span>
-              </span>
-              <span v-else-if="system.managementStatus === 'checking'">正在探测管理服务…</span>
-              <span v-else class="text-[var(--status-danger)]">
-                {{ system.managementError || '管理服务离线' }}
-              </span>
-            </p>
+        <section class="pt-7">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
+                当前会话
+              </h2>
+              <p class="mt-1 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
+                退出后立即清除浏览器同源会话 Cookie 并返回登录页。
+              </p>
+            </div>
+
+            <LButton variant="secondary" size="sm" @click="onLogout">
+              <LogOut class="h-3.5 w-3.5" />
+              <span>退出登录</span>
+            </LButton>
           </div>
+        </section>
+      </div>
+
+      <!-- Tab: Application Service Status & Capabilities -->
+      <div v-else class="max-w-[600px] space-y-6">
+        <section>
+          <div class="flex items-center gap-1.5">
+            <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
+              管理服务与接口能力
+            </h2>
+            <LHelpPopover label="查看 Application 常规配置说明" title="Application 管理服务" side="bottom" align="start">
+              <p>管理服务的监听端口、工作空间路径等启动参数目前通过 CLI（如 <code class="font-mono text-[var(--text-primary)]">--home</code>、<code class="font-mono text-[var(--text-primary)]">--port</code>）与本机 <code class="font-mono text-[var(--text-primary)]">data/web/server.toml</code> 控制。</p>
+              <p class="text-[var(--text-muted)]">当前后端仅提供只读健康检查与能力探测接口，待开放可写常规配置契约后将同步接入。</p>
+            </LHelpPopover>
+          </div>
+          <p class="mt-1.5 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
+            <span v-if="system.managementStatus === 'connected'">
+              已连接管理服务<span v-if="system.lastCheckedAt"> · 最近探测 {{ system.lastCheckedAt }}</span>
+            </span>
+            <span v-else-if="system.managementStatus === 'checking'">正在探测管理服务…</span>
+            <span v-else class="text-[var(--status-danger)]">
+              {{ system.managementError || '管理服务离线' }}
+            </span>
+          </p>
 
           <div class="mt-4 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
             <div
@@ -280,25 +319,6 @@ async function onLogout() {
                 {{ item.ready ? '已就绪' : '待开放' }}
               </LStatusBadge>
             </div>
-          </div>
-        </section>
-
-        <!-- 3. Current Session -->
-        <section class="pt-7">
-          <div class="flex items-center justify-between gap-4">
-            <div>
-              <h2 class="lunia-title text-[length:var(--font-size-h2)] text-[var(--text-primary)]">
-                当前会话
-              </h2>
-              <p class="mt-1 text-[length:var(--font-size-sm)] text-[var(--text-muted)]">
-                退出后将立即清除浏览器同源会话 Cookie 并返回登录页。
-              </p>
-            </div>
-
-            <LButton variant="secondary" size="sm" @click="onLogout">
-              <LogOut class="h-3.5 w-3.5" />
-              <span>退出登录</span>
-            </LButton>
           </div>
         </section>
       </div>

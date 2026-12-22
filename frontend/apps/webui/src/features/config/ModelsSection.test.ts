@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { TooltipProvider } from 'reka-ui'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import ActorSection from '@/features/config/ActorSection.vue'
 import ModelsSection from '@/features/config/ModelsSection.vue'
 import { luniaService } from '@/services/luniaService'
@@ -15,6 +16,16 @@ async function mountWithPinia(component: object) {
   store.savedConfig = structuredClone(boot.config)
   store.draftConfig = structuredClone(boot.config)
 
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/actor', component: { template: '<div />' } },
+      { path: '/models', component: { template: '<div />' } },
+    ],
+  })
+  await router.push('/actor')
+  await router.isReady()
+
   const host = document.createElement('div')
   document.body.appendChild(host)
   const Root = defineComponent({
@@ -24,6 +35,7 @@ async function mountWithPinia(component: object) {
   })
   const app = createApp(Root)
   app.use(pinia)
+  app.use(router)
   app.mount(host)
   await nextTick()
 

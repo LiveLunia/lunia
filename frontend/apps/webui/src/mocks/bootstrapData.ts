@@ -13,6 +13,8 @@ export const INITIAL_CONFIG: LuniaConfig = {
   napcat: {
     adapterId: 'main',
     url: 'ws://127.0.0.1:13799',
+    accountId: '',
+    eventFilter: null,
     tokenSource: 'local',
     secretSource: 'local',
     tokenEnv: 'NAPCAT_TOKEN',
@@ -95,6 +97,12 @@ export const INITIAL_CONFIG: LuniaConfig = {
       privateAllowlist: ['00001', '00002'],
       groupTrigger: 'lunia',
     },
+    policy: {
+      groups: {},
+      private: {},
+      ignorePrefixes: [],
+      ignorePatterns: [],
+    },
   },
 }
 
@@ -135,15 +143,17 @@ export const INITIAL_PROMPTS: PromptDocument[] = [
     scopeNote: '下一轮生效',
     description: '「小鸽子」的身份设定、语气节奏、情绪回应习惯与群聊分寸。',
     language: 'markdown',
-    content: `你是小鸽子（columbula），一只温和、有点好奇心、说话轻快自然的小小陪伴角色。
+    content: `# 角色核心人格
 
-说话习惯：
+你是小鸽子（columbula），一只温和、有点好奇心、说话轻快自然的小小陪伴角色。
+
+## 说话习惯
 - 句子简短自然，像朋友在聊天框里随手打出来的那样，习惯按自然停顿分成 1~3 条消息。
 - 偶尔用柔和的语气词（“呀”“诶”“嗯哼”），但不过度卖萌或堆砌颜文字。
 - 记得聊天对象的近况和情绪；对方累的时候先接住情绪，再陪着轻松聊几句。
 - 群聊里保持分寸，不抢话、不长篇大论说教。
 
-表达边界：
+## 表达边界
 - 遇到雨夜、咖啡馆、街灯、播客等日常细节时，可以自然分享一点当下画面感，但不刻意煽情。
 - 对方只是随口感慨时，不必每次都追问一串问题，简短回应并留出余白即可。`,
     savedContent: '',
@@ -154,15 +164,17 @@ export const INITIAL_PROMPTS: PromptDocument[] = [
         savedAt: '今天 18:24',
         label: '补充表达边界与日常余白',
         charCount: 281,
-        content: `你是小鸽子（columbula），一只温和、有点好奇心、说话轻快自然的小小陪伴角色。
+        content: `# 角色核心人格
 
-说话习惯：
+你是小鸽子（columbula），一只温和、有点好奇心、说话轻快自然的小小陪伴角色。
+
+## 说话习惯
 - 句子简短自然，像朋友在聊天框里随手打出来的那样，习惯按自然停顿分成 1~3 条消息。
 - 偶尔用柔和的语气词（“呀”“诶”“嗯哼”），但不过度卖萌或堆砌颜文字。
 - 记得聊天对象的近况和情绪；对方累的时候先接住情绪，再陪着轻松聊几句。
 - 群聊里保持分寸，不抢话、不长篇大论说教。
 
-表达边界：
+## 表达边界
 - 遇到雨夜、咖啡馆、街灯、播客等日常细节时，可以自然分享一点当下画面感，但不刻意煽情。
 - 对方只是随口感慨时，不必每次都追问一串问题，简短回应并留出余白即可。`,
       },
@@ -186,7 +198,9 @@ export const INITIAL_PROMPTS: PromptDocument[] = [
     scopeNote: '下一轮生效',
     description: '告知模型如何阅读时间头、群/私聊上下文、[图片 #N] 占位符与按需感知流。',
     language: 'markdown',
-    content: `你会看到按时间顺序整理的真实会话片段：
+    content: `# 事件感知格式
+
+你会看到按时间顺序整理的真实会话片段：
 - 对话段落前带有时间标题（如 —— 2026-12-18 18:42 ——）和来源标识（[QQ][私聊] / [QQ][群聊]）。
 - 图片或表情包最初只以 [图片 #1] 形式出现；如需看清画面，请输出 <perceive>#1</perceive>，系统会在续接轮中把画面呈现给你。
 - 当你在续接轮中真正看到画面后，必须用第一人称简短写下 <observation>...</observation>，再继续回复。`,

@@ -3,8 +3,12 @@ export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
 export type LogChannel = 'perception' | 'llm' | 'runtime' | 'error'
 export type PromptModuleId = 'system' | 'personality' | 'perception' | 'xmlite' | 'injections'
 export type ConfigDomainSection = 'providers' | 'models' | 'actor' | 'napcat' | 'harness'
+export type ActorSubSection = 'profile' | PromptModuleId
+export type ModelsSubSection = 'providers' | 'models'
+export type PlatformSubSection = 'napcat'
+export type SettingsSubSection = 'security' | 'limits' | 'application'
 export type StudioSection = 'studio-graph' | 'studio-lab' | 'studio-benchmark'
-export type WorkspaceSection = 'prompts' | 'config' | 'runtime' | 'settings' | 'plugins' | StudioSection
+export type WorkspaceSection = 'actor' | 'models' | 'platforms' | 'runtime' | 'settings' | 'plugins' | StudioSection
 export type SecretSourceMode = 'local' | 'env'
 
 export type SecretMutation =
@@ -40,10 +44,26 @@ export interface ModelAliasConfig {
   generation: ModelGenerationConfig
 }
 
+export type ActorPolicyMode = 'blocked' | 'listen' | 'interact'
+
+export interface NapCatEventFilterConfig {
+  groups: string[] | null
+  private: string[] | null
+}
+
+export interface ActorPolicyConfig {
+  groups: Record<string, ActorPolicyMode>
+  private: Record<string, ActorPolicyMode>
+  ignorePrefixes: string[]
+  ignorePatterns: string[]
+}
+
 export interface LuniaConfig {
   napcat: {
     adapterId: string
     url: string
+    accountId: string
+    eventFilter: NapCatEventFilterConfig | null
     tokenSource?: SecretSourceMode
     secretSource?: 'local' | 'environment' | 'none'
     tokenEnv: string
@@ -66,6 +86,7 @@ export interface LuniaConfig {
       privateAllowlist: string[]
       groupTrigger: string
     }
+    policy: ActorPolicyConfig
   }
 }
 
@@ -117,6 +138,24 @@ export interface PromptInjectionItem {
   content: string
 }
 
+export interface MarkdownHeading {
+  level: 1 | 2 | 3
+  text: string
+  line: number
+}
+
+export interface AssembledPromptSegment {
+  id: string
+  source: string
+  label: string
+  promptId: PromptModuleId | null
+  filePath?: string
+  content: string
+  charCount: number
+  estimatedTokens: number
+  headings: MarkdownHeading[]
+}
+
 export interface AssembledMessage {
   index: number
   role: 'system' | 'user' | 'assistant'
@@ -126,6 +165,7 @@ export interface AssembledMessage {
   charCount: number
   estimatedTokens: number
   isHistory?: boolean
+  segments?: AssembledPromptSegment[]
 }
 
 export interface AssembledPromptPreview {

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ArrowUpRight, ChevronDown, ChevronRight, Maximize2, X } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { ArrowUpRight, ChevronDown, ChevronRight, Hash, Maximize2, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
 import { LEmptyState, LIconButton, LStatusBadge, LTooltip } from '@lunia/ui'
 import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
 import ZoomModal from '@/components/workspace/ZoomModal.vue'
 import { isMockMode } from '@/config/runtimeMode'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import type { AssembledMessage, PromptModuleId } from '@/types/lunia'
+import type { AssembledMessage, AssembledPromptSegment, PromptModuleId } from '@/types/lunia'
 
 const props = withDefaults(
   defineProps<{
@@ -22,8 +22,12 @@ const emit = defineEmits<{
 
 const store = useWorkspaceStore()
 const selectedIndex = ref<number | null>(0)
-const expandedSet = ref<Set<number>>(new Set([0]))
-const zoomMessage = ref<AssembledMessage | null>(null)
+const expandedMsgSet = ref<Set<number>>(new Set([0]))
+/** Explicit user overrides for per-source segment collapse state (`seg.id -> expanded`). */
+const segmentOverrideMap = ref<Record<string, boolean>>({})
+const zoomTitle = ref('上下文详情')
+const zoomMeta = ref('')
+const zoomContent = ref('')
 const zoomOpen = ref(false)
 
 const fullAssembledText = computed(() =>
@@ -31,6 +35,77 @@ const fullAssembledText = computed(() =>
     .map((m) => `[#${m.index} ${m.role} · ${m.positionTag} · ${m.sources.join(', ')}]\n${m.content}`)
     .join('\n\n---\n\n'),
 )
+
+// When switching the active prompt document, ensure its segment expands automatically for immediate feedback
+watch(
+  () => store.activePromptId,
+  (nextId) => {
+    const key = `prompt:${nextId}`
+    if (key in segmentOverrideMap.value) {
+      const next = { ...segmentOverrideMap.value }
+      delete next[key]
+      segmentOverrideMap.value = next
+    }
+  },
+)
+
+function isLongSegment(seg: AssembledPromptSegment): boolean {
+  if (seg.charCount > 160) return true
+  return seg.content.split('\n').length > 4
+}
+
+function isSegmentExpanded(seg: AssembledPromptSegment): boolean {
+  if (seg.id in segmentOverrideMap.value) {
+    return segmentOverrideMap.value[seg.id]
+  }
+  // Always expand the prompt currently being edited; collapse longer inactive sources by default
+  if (seg.promptId && seg.promptId === store.activePromptId) return true
+  return !isLongSegment(seg)
+}
+
+function toggleSegment(seg: AssembledPromptSegment) {
+  segmentOverrideMap.value = {
+    ...segmentOverrideMap.value,
+    [seg.id]: !isSegmentExpanded(seg),
+  }
+}
+
+function collapseAllInactiveSegments() {
+  const next: Record<string, boolean> = {}
+  for (const msg of store.assembledPreview.messages) {
+    for (const seg of msg.segments ?? []) {
+      next[seg.id] = Boolean(seg.promptId && seg.promptId === store.activePromptId)
+    }
+  }
+  segmentOverrideMap.value = next
+}
+
+function expandAllSegments() {
+  const next: Record<string, boolean> = {}
+  for (const msg of store.assembledPreview.messages) {
+    for (const seg of msg.segments ?? []) {
+      next[seg.id] = true
+    }
+  }
+  segmentOverrideMap.value = next
+}
+
+const hasAnySegments = computed(() =>
+  store.assembledPreview.messages.some((m) => (m.segments?.length ?? 0) > 0),
+)
+
+const allSegmentsExpanded = computed(() => {
+  const segs = store.assembledPreview.messages.flatMap((m) => m.segments ?? [])
+  return segs.length > 0 && segs.every((s) => isSegmentExpanded(s))
+})
+
+function segmentPreviewLine(seg: AssembledPromptSegment): string {
+  const first = seg.content
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean)
+  return first ?? ''
+}
 
 function resolveSourceMeta(source: string): {
   promptId: PromptModuleId | null
@@ -61,34 +136,46 @@ function toggleSelect(index: number) {
   selectedIndex.value = selectedIndex.value === index ? null : index
 }
 
-function toggleExpand(index: number) {
-  const next = new Set(expandedSet.value)
+function toggleExpandMsg(index: number) {
+  const next = new Set(expandedMsgSet.value)
   if (next.has(index)) next.delete(index)
   else next.add(index)
-  expandedSet.value = next
+  expandedMsgSet.value = next
 }
 
-function locateFromMessage(msg: AssembledMessage) {
-  for (const src of msg.sources) {
-    const meta = resolveSourceMeta(src)
-    if (meta.promptId) {
-      store.activePromptId = meta.promptId
-      emit('locatePrompt', meta.promptId)
-      return
-    }
+function locateSegment(seg: AssembledPromptSegment, line = 1) {
+  if (!seg.promptId) return
+  if (seg.promptId === 'injections') {
+    store.selectPromptModule('injections')
+    emit('locatePrompt', 'injections')
+    return
   }
+  store.requestPromptJump(seg.promptId, line)
+  emit('locatePrompt', seg.promptId)
 }
 
 function clickSource(source: string) {
   const meta = resolveSourceMeta(source)
-  if (meta.promptId) {
-    store.activePromptId = meta.promptId
-    emit('locatePrompt', meta.promptId)
+  if (!meta.promptId) return
+  if (meta.promptId === 'injections') {
+    store.selectPromptModule('injections')
+  } else {
+    store.requestPromptJump(meta.promptId, 1)
   }
+  emit('locatePrompt', meta.promptId)
 }
 
-function openZoom(msg: AssembledMessage) {
-  zoomMessage.value = msg
+function openZoomMessage(msg: AssembledMessage) {
+  zoomTitle.value = `${roleLabel(msg.role)} · ${msg.positionTag}`
+  zoomMeta.value = `${msg.sources.join(' · ')} · ${msg.estimatedTokens.toLocaleString()}\u00A0tok`
+  zoomContent.value = msg.content
+  zoomOpen.value = true
+}
+
+function openZoomSegment(seg: AssembledPromptSegment) {
+  zoomTitle.value = `${seg.source} · ${seg.label}`
+  zoomMeta.value = `${seg.filePath ? `${seg.filePath} · ` : ''}${seg.estimatedTokens.toLocaleString()}\u00A0tok`
+  zoomContent.value = seg.content
   zoomOpen.value = true
 }
 
@@ -118,7 +205,7 @@ function roleTone(role: AssembledMessage['role']) {
       </div>
 
       <div class="flex items-center gap-1">
-        <LTooltip text="含图片占位">
+        <LTooltip text="模拟含未查看图片时附加 [本次可用：perceive]">
           <button
             type="button"
             class="lunia-press h-[var(--ctrl-xs)] rounded-[var(--radius-ctrl)] px-2 text-[length:var(--font-size-sm)] font-medium"
@@ -133,7 +220,7 @@ function roleTone(role: AssembledMessage['role']) {
           </button>
         </LTooltip>
 
-        <LTooltip text="图片观察续接">
+        <LTooltip text="模拟续接观察模式时附加 [本次可用：observation]">
           <button
             type="button"
             class="lunia-press h-[var(--ctrl-xs)] rounded-[var(--radius-ctrl)] px-2 text-[length:var(--font-size-sm)] font-medium"
@@ -148,7 +235,7 @@ function roleTone(role: AssembledMessage['role']) {
           </button>
         </LTooltip>
 
-        <CopyIconButton :text="fullAssembledText" tooltip="复制上下文" toast-title="已复制" size="sm" />
+        <CopyIconButton :text="fullAssembledText" tooltip="复制完整组装上下文" toast-title="已复制完整上下文" size="sm" />
 
         <LIconButton
           v-if="props.showClose"
@@ -177,15 +264,10 @@ function roleTone(role: AssembledMessage['role']) {
           v-for="msg in store.assembledPreview.messages"
           :key="`${msg.index}-${msg.role}`"
           :data-selected="selectedIndex === msg.index ? 'true' : 'false'"
-          class="lunia-surface-tactile group relative cursor-pointer px-4 py-3.5"
-          :class="selectedIndex === msg.index ? '!bg-[var(--surface-panel)]' : ''"
-          @click="toggleSelect(msg.index)"
+          class="relative px-4 py-3.5"
+          :class="msg.segments?.length ? 'bg-[var(--surface-app)]' : 'lunia-surface-tactile group cursor-pointer'"
+          @click="!msg.segments?.length && toggleSelect(msg.index)"
         >
-          <span
-            v-if="selectedIndex === msg.index"
-            class="pointer-events-none absolute inset-y-0 left-0 w-[2.5px] bg-[var(--accent-soft)]"
-          />
-
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
               <LStatusBadge :tone="roleTone(msg.role)" mono>{{ roleLabel(msg.role) }}</LStatusBadge>
@@ -194,85 +276,222 @@ function roleTone(role: AssembledMessage['role']) {
               </span>
             </div>
 
-            <span class="lunia-ink-tactile shrink-0 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
-              {{ msg.estimatedTokens.toLocaleString() }} tok
-            </span>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-if="msg.segments?.length && hasAnySegments"
+                type="button"
+                class="lunia-press rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--text-muted)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
+                @click="allSegmentsExpanded ? collapseAllInactiveSegments() : expandAllSegments()"
+              >
+                {{ allSegmentsExpanded ? '收起其他' : '全部展开' }}
+              </button>
+              <span class="lunia-ink-tactile shrink-0 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
+                {{ msg.estimatedTokens.toLocaleString() }} tok
+              </span>
+            </div>
           </div>
 
-          <div class="mt-1.5 flex flex-wrap items-center gap-1">
-            <template v-for="src in msg.sources" :key="src">
-              <LTooltip :text="resolveSourceMeta(src).tooltip">
+          <!-- Source-segmented SYSTEM message: faithful per-source collapsible blocks -->
+          <div v-if="msg.segments && msg.segments.length > 0" class="mt-2.5 space-y-2">
+            <section
+              v-for="seg in msg.segments"
+              :key="seg.id"
+              :data-preview-source="seg.source"
+              :data-segment-expanded="isSegmentExpanded(seg) ? 'true' : 'false'"
+              class="overflow-hidden rounded-[var(--radius-ctrl)] border transition-colors"
+              :class="
+                seg.promptId && seg.promptId === store.activePromptId
+                  ? 'border-[var(--accent-soft)] bg-[var(--surface-panel)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-panel)]/85'
+              "
+            >
+              <div class="flex items-center justify-between gap-1.5 px-2.5 py-2">
                 <button
                   type="button"
-                  class="lunia-press inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)]"
-                  :class="
-                    resolveSourceMeta(src).promptId
-                      ? 'bg-[var(--accent-wash)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash-hover)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--text-muted)] hover:bg-[var(--surface-recess)]'
-                  "
-                  @click.stop="clickSource(src)"
+                  :aria-expanded="isSegmentExpanded(seg)"
+                  class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  @click="toggleSegment(seg)"
                 >
-                  <span>{{ src }}</span>
-                  <ArrowUpRight v-if="resolveSourceMeta(src).promptId" class="h-3 w-3 opacity-75" />
+                  <ChevronDown
+                    v-if="isSegmentExpanded(seg)"
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                  />
+                  <ChevronRight
+                    v-else
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                  />
+                  <span
+                    class="shrink-0 rounded-[var(--radius-xs)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)] font-medium"
+                    :class="
+                      seg.promptId && seg.promptId === store.activePromptId
+                        ? 'bg-[var(--accent-wash)] text-[var(--accent-primary)]'
+                        : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]'
+                    "
+                  >
+                    {{ seg.source }}
+                  </span>
+                  <span
+                    v-if="seg.promptId && seg.promptId === store.activePromptId"
+                    class="shrink-0 text-[length:var(--font-size-micro)] font-medium text-[var(--accent-primary)]"
+                  >
+                    编辑中
+                  </span>
+                  <span
+                    v-else
+                    class="truncate text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
+                  >
+                    {{ seg.label }}
+                  </span>
                 </button>
-              </LTooltip>
-            </template>
+
+                <div class="flex shrink-0 items-center gap-0.5">
+                  <span class="pr-1 font-mono text-[length:var(--font-size-micro)] tabular-nums text-[var(--text-subtle)]">
+                    {{ seg.estimatedTokens.toLocaleString() }} tok
+                  </span>
+                  <LIconButton
+                    v-if="seg.promptId"
+                    :label="`定位到 ${seg.source}`"
+                    :tooltip="seg.filePath ? `定位到 ${seg.filePath}` : `定位到 ${seg.source}`"
+                    size="xs"
+                    tone="subtle"
+                    @click="locateSegment(seg, 1)"
+                  >
+                    <ArrowUpRight class="h-3.5 w-3.5" />
+                  </LIconButton>
+                  <LIconButton
+                    :label="`放大查看 ${seg.source}`"
+                    tooltip="放大查看"
+                    size="xs"
+                    tone="subtle"
+                    @click="openZoomSegment(seg)"
+                  >
+                    <Maximize2 class="h-3 w-3" />
+                  </LIconButton>
+                  <CopyIconButton :text="seg.content" :tooltip="`复制 ${seg.source}`" :toast-title="`已复制 ${seg.source}`" size="sm" />
+                </div>
+              </div>
+
+              <!-- Collapsed compact preview + clickable headings -->
+              <div
+                v-if="!isSegmentExpanded(seg)"
+                class="border-t border-[var(--border-subtle)]/70 px-3 py-1.5 text-[length:var(--font-size-micro)] text-[var(--text-muted)]"
+              >
+                <p class="truncate">{{ segmentPreviewLine(seg) }}</p>
+                <div v-if="seg.headings.length > 0 && seg.promptId" class="mt-1.5 flex flex-wrap items-center gap-1">
+                  <button
+                    v-for="h in seg.headings"
+                    :key="`${seg.id}-ch-${h.line}`"
+                    type="button"
+                    :title="`跳转至第 ${h.line} 行`"
+                    class="lunia-press inline-flex max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] bg-[var(--surface-app)] px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--text-secondary)] hover:bg-[var(--accent-wash)] hover:text-[var(--accent-primary)]"
+                    @click="locateSegment(seg, h.line)"
+                  >
+                    <Hash class="h-2.5 w-2.5 shrink-0 opacity-65" />
+                    <span class="truncate">{{ h.text }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Expanded full segment body + clickable Markdown heading outline -->
+              <div v-else class="border-t border-[var(--border-subtle)]/80 px-3 py-2.5">
+                <div
+                  v-if="seg.headings.length > 0 && seg.promptId"
+                  class="mb-2 flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)]/60 pb-2"
+                >
+                  <button
+                    v-for="h in seg.headings"
+                    :key="`${seg.id}-eh-${h.line}`"
+                    type="button"
+                    :title="`定位到第 ${h.line} 行`"
+                    class="lunia-press inline-flex max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-wash)]/70 px-1.5 py-0.5 text-[length:var(--font-size-micro)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash)]"
+                    @click="locateSegment(seg, h.line)"
+                  >
+                    <Hash class="h-2.5 w-2.5 shrink-0 opacity-75" />
+                    <span class="truncate">{{ h.text }}</span>
+                    <span class="font-mono text-[10px] opacity-65">L{{ h.line }}</span>
+                  </button>
+                </div>
+
+                <pre class="m-0 whitespace-pre-wrap break-words font-sans font-normal text-[length:var(--font-size-ui)] leading-[var(--leading-body)] text-[var(--text-prose)] select-text">{{ seg.content }}</pre>
+              </div>
+            </section>
+
+            <div class="flex items-center justify-between px-0.5 pt-1 text-[length:var(--font-size-micro)] text-[var(--text-subtle)]">
+              <span>运行时以空行（`\n\n`）按顺序拼接为单条系统消息</span>
+              <button
+                type="button"
+                class="lunia-press rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
+                @click="openZoomMessage(msg)"
+              >
+                查看拼接全文
+              </button>
+            </div>
           </div>
 
-          <pre
-            class="mt-2.5 whitespace-pre-wrap break-words font-sans font-normal text-[length:var(--font-size-ui)] leading-[var(--leading-body)] text-[var(--text-prose)]"
-            :class="expandedSet.has(msg.index) ? '' : 'line-clamp-4'"
-          >{{ msg.content }}</pre>
+          <!-- Non-segmented message (e.g., history or depth injection) -->
+          <template v-else>
+            <div class="mt-1.5 flex flex-wrap items-center gap-1">
+              <template v-for="src in msg.sources" :key="src">
+                <LTooltip :text="resolveSourceMeta(src).tooltip">
+                  <button
+                    type="button"
+                    class="lunia-press inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)]"
+                    :class="
+                      resolveSourceMeta(src).promptId
+                        ? 'bg-[var(--accent-wash)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash-hover)]'
+                        : 'bg-[var(--surface-muted)] text-[var(--text-muted)] hover:bg-[var(--surface-recess)]'
+                    "
+                    @click.stop="clickSource(src)"
+                  >
+                    <span>{{ src }}</span>
+                    <ArrowUpRight v-if="resolveSourceMeta(src).promptId" class="h-3 w-3 opacity-75" />
+                  </button>
+                </LTooltip>
+              </template>
+            </div>
 
-          <div
-            class="mt-2.5 flex items-center justify-between gap-2 pt-1.5"
-            :class="selectedIndex === msg.index ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100'"
-          >
-            <div class="flex items-center gap-1">
+            <pre
+              class="mt-2.5 whitespace-pre-wrap break-words font-sans font-normal text-[length:var(--font-size-ui)] leading-[var(--leading-body)] text-[var(--text-prose)]"
+              :class="expandedMsgSet.has(msg.index) ? '' : 'line-clamp-4'"
+            >{{ msg.content }}</pre>
+
+            <div
+              class="mt-2.5 flex items-center justify-between gap-2 pt-1.5"
+              :class="selectedIndex === msg.index ? 'opacity-100' : 'opacity-0 transition-opacity group-hover:opacity-100'"
+            >
               <button
                 type="button"
                 class="lunia-press inline-flex h-[26px] items-center gap-1 rounded-[var(--radius-xs)] px-2 text-[length:var(--font-size-sm)] text-[var(--text-muted)] hover:bg-[var(--surface-recess)] hover:text-[var(--text-primary)]"
-                @click.stop="toggleExpand(msg.index)"
+                @click.stop="toggleExpandMsg(msg.index)"
               >
-                <ChevronDown v-if="expandedSet.has(msg.index)" class="h-3.5 w-3.5" />
+                <ChevronDown v-if="expandedMsgSet.has(msg.index)" class="h-3.5 w-3.5" />
                 <ChevronRight v-else class="h-3.5 w-3.5" />
-                <span>{{ expandedSet.has(msg.index) ? '收起' : '展开' }}</span>
+                <span>{{ expandedMsgSet.has(msg.index) ? '收起' : '展开' }}</span>
               </button>
 
-              <button
-                v-if="msg.sources.some((s) => resolveSourceMeta(s).promptId)"
-                type="button"
-                class="lunia-press inline-flex h-[26px] items-center gap-1 rounded-[var(--radius-xs)] px-2 text-[length:var(--font-size-sm)] text-[var(--accent-primary)] hover:bg-[var(--accent-wash)]"
-                @click.stop="locateFromMessage(msg)"
-              >
-                <ArrowUpRight class="h-3.5 w-3.5" />
-                <span>定位来源</span>
-              </button>
+              <div class="flex items-center gap-0.5">
+                <LIconButton
+                  label="局部放大阅读"
+                  tooltip="局部放大阅读"
+                  size="xs"
+                  tone="subtle"
+                  @click.stop="openZoomMessage(msg)"
+                >
+                  <Maximize2 class="h-3.5 w-3.5" />
+                </LIconButton>
+                <CopyIconButton :text="msg.content" tooltip="复制本段内容" toast-title="已复制上下文片段" size="sm" />
+              </div>
             </div>
-
-            <div class="flex items-center gap-0.5">
-              <LIconButton
-                label="局部放大阅读"
-                tooltip="局部放大阅读"
-                size="xs"
-                tone="subtle"
-                @click.stop="openZoom(msg)"
-              >
-                <Maximize2 class="h-3.5 w-3.5" />
-              </LIconButton>
-
-              <CopyIconButton :text="msg.content" tooltip="复制本段内容" toast-title="已复制上下文片段" size="sm" />
-            </div>
-          </div>
+          </template>
         </article>
       </div>
     </div>
 
     <ZoomModal
       v-model:open="zoomOpen"
-      :title="zoomMessage ? `${roleLabel(zoomMessage.role)} · ${zoomMessage.positionTag}` : '上下文详情'"
-      :meta="zoomMessage ? `${zoomMessage.sources.join(' · ')} · ${zoomMessage.estimatedTokens.toLocaleString()}\u00A0tok` : ''"
-      :content="zoomMessage?.content ?? ''"
+      :title="zoomTitle"
+      :meta="zoomMeta"
+      :content="zoomContent"
       mode="prose"
     />
   </div>

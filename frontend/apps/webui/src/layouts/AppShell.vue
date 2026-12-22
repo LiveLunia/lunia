@@ -36,6 +36,7 @@ import SettingsView from '@/features/settings/SettingsView.vue'
 import AppLeftNav from '@/layouts/AppLeftNav.vue'
 import AppTopBar from '@/layouts/AppTopBar.vue'
 import { useToastStore } from '@/stores/toastStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import type { ValidationIssue, WorkspaceSection } from '@/types/lunia'
 
 let graphPreloadPromise: Promise<unknown> | null = null
@@ -74,6 +75,7 @@ const StudioKeysDialog = defineAsyncComponent({
 const route = useRoute()
 const router = useRouter()
 const toast = useToastStore()
+const store = useWorkspaceStore()
 
 const inspectorOpen = ref(false)
 const configViewRef = ref<InstanceType<typeof ConfigView> | null>(null)
@@ -118,7 +120,9 @@ function onCompactMediaChange(e: MediaQueryListEvent) {
 const section = computed<WorkspaceSection>(() => {
   const s = route.meta.section as WorkspaceSection | undefined
   if (
-    s === 'config' ||
+    s === 'actor' ||
+    s === 'models' ||
+    s === 'platforms' ||
     s === 'runtime' ||
     s === 'settings' ||
     s === 'plugins' ||
@@ -128,17 +132,19 @@ const section = computed<WorkspaceSection>(() => {
   ) {
     return s
   }
-  return 'prompts'
+  return 'actor'
 })
 
 const isStudio = computed(() => section.value.startsWith('studio-'))
 const isGraphCanvas = computed(() => section.value === 'studio-graph')
+const isPromptsSurface = computed(
+  () => section.value === 'actor' && store.activeActorMode === 'prompts',
+)
 const showWebuiInspector = computed(
   () =>
     inspectorOpen.value &&
     !isStudio.value &&
-    section.value !== 'config' &&
-    section.value !== 'settings',
+    (isPromptsSurface.value || section.value === 'runtime' || section.value === 'plugins'),
 )
 const showStudioRightPanel = computed(() => {
   if (section.value === 'studio-lab') {
@@ -166,8 +172,9 @@ function closeActiveRightPanel() {
 }
 
 const SECTION_PATHS: Record<WorkspaceSection, string> = {
-  prompts: '/prompts',
-  config: '/config',
+  actor: '/actor',
+  models: '/models',
+  platforms: '/platforms',
   runtime: '/runtime',
   settings: '/settings',
   plugins: '/plugins',
@@ -188,7 +195,29 @@ function onLocateTurn() {
 }
 
 function onJumpConfigIssue(issue: ValidationIssue) {
-  configViewRef.value?.focusField(issue)
+  if (issue.section === 'actor') {
+    store.selectActorProfile()
+    if (section.value !== 'actor') void router.push('/actor')
+  } else if (issue.section === 'providers' || issue.section === 'models') {
+    store.selectModelsTab(issue.section)
+    if (section.value !== 'models') void router.push('/models')
+  } else if (issue.section === 'napcat') {
+    store.selectPlatformTab('napcat')
+    if (section.value !== 'platforms') void router.push('/platforms')
+  } else if (issue.section === 'harness') {
+    store.selectSettingsTab('limits')
+    if (section.value !== 'settings') void router.push('/settings')
+  }
+  store.configDiffOpen = false
+  window.setTimeout(() => {
+    const el = document.querySelector<HTMLElement>(`[data-field-path="${issue.path}"]`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.focus()
+    } else {
+      configViewRef.value?.focusField(issue)
+    }
+  }, 80)
 }
 
 function openNavPeek() {
@@ -365,7 +394,10 @@ function onKeydown(e: KeyboardEvent) {
       }
       return
     }
-    if (!isStudio.value && section.value !== 'config' && section.value !== 'settings') {
+    if (
+      !isStudio.value &&
+      (isPromptsSurface.value || section.value === 'runtime' || section.value === 'plugins')
+    ) {
       inspectorOpen.value = !inspectorOpen.value
     } else if (section.value === 'studio-lab' && labMode.value !== 'blind') {
       studioLayout.labPreviewOpen = !studioLayout.labPreviewOpen
@@ -588,11 +620,30 @@ onBeforeUnmount(() => {
         :class="isCompactShell ? 'col-start-1' : 'col-start-2'"
       >
         <PromptsView
-          v-if="section === 'prompts'"
+          v-if="section === 'actor' && store.activeActorMode === 'prompts'"
           @toggle-inspector="inspectorOpen = !inspectorOpen"
         />
-        <ConfigView v-else-if="section === 'config'" ref="configViewRef" />
+        <ConfigView
+          v-else-if="section === 'actor'"
+          ref="configViewRef"
+          section-override="actor"
+        />
+        <ConfigView
+          v-else-if="section === 'models'"
+          ref="configViewRef"
+          :section-override="store.activeModelsTab"
+        />
+        <ConfigView
+          v-else-if="section === 'platforms'"
+          ref="configViewRef"
+          :section-override="store.activePlatformTab"
+        />
         <LogStreamView v-else-if="section === 'runtime'" @locate-turn="onLocateTurn" />
+        <ConfigView
+          v-else-if="section === 'settings' && store.activeSettingsTab === 'limits'"
+          ref="configViewRef"
+          section-override="harness"
+        />
         <SettingsView v-else-if="section === 'settings'" />
         <PluginsView v-else-if="section === 'plugins' && isMockMode" @open-detail="inspectorOpen = true" />
         <StudioLabView v-else-if="section === 'studio-lab' && isMockMode" />
@@ -626,7 +677,7 @@ onBeforeUnmount(() => {
         >
           <template v-if="showWebuiInspector">
             <ContextPreviewPane
-              v-if="section === 'prompts'"
+              v-if="isPromptsSurface"
               :show-close="true"
               @close="inspectorOpen = false"
             />

@@ -48,13 +48,20 @@ function onGlobalKeydown(e: KeyboardEvent) {
   // Let Studio routes own Ctrl+S, Ctrl+D, ?, and canvas/lab/benchmark shortcuts
   if (isStudio) return
 
+  const isPromptView = sec === 'actor' && store.activeActorMode === 'prompts'
+  const isConfigView =
+    (sec === 'actor' && store.activeActorMode === 'profile') ||
+    sec === 'models' ||
+    sec === 'platforms' ||
+    (sec === 'settings' && store.activeSettingsTab === 'limits')
+
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
-    if (sec === 'config') {
+    if (isConfigView) {
       if (store.configDirty && store.configValidation.valid && !store.hasLocalYamlErrors) {
         void store.saveConfig()
       }
-    } else if (sec === 'prompts') {
+    } else if (isPromptView) {
       if (store.activePromptDoc) {
         if (store.dirtyPromptIds.has(store.activePromptDoc.id)) {
           void store.savePromptDoc(store.activePromptDoc.id)
@@ -67,10 +74,10 @@ function onGlobalKeydown(e: KeyboardEvent) {
   }
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-    if (sec === 'prompts' && store.activePromptDoc) {
+    if (isPromptView && store.activePromptDoc) {
       e.preventDefault()
       store.promptDiffOpen = !store.promptDiffOpen
-    } else if (sec === 'config' && store.draftConfig) {
+    } else if (isConfigView && store.draftConfig) {
       e.preventDefault()
       store.configDiffOpen = !store.configDiffOpen
     }
@@ -87,16 +94,16 @@ function onGlobalKeydown(e: KeyboardEvent) {
     const k = e.key.toLowerCase()
     if (k === 'q') {
       e.preventDefault()
-      void router.push('/prompts')
+      void router.push('/actor')
     } else if (k === 'w') {
       e.preventDefault()
-      void router.push('/config')
+      void router.push('/models')
     } else if (k === 'e') {
       e.preventDefault()
-      void router.push('/runtime')
-    } else if (k === 'r' && isMockMode) {
+      void router.push('/platforms')
+    } else if (k === 'r') {
       e.preventDefault()
-      void router.push('/plugins')
+      void router.push('/runtime')
     } else if (k === 't') {
       e.preventDefault()
       void router.push('/settings')
@@ -122,7 +129,7 @@ function resolveSafePostLoginTarget(): string {
   ) {
     return raw
   }
-  return '/prompts'
+  return '/actor'
 }
 
 /** Unified recovery for BFCache pageshow, browser online, backoff probe, and WS transport activity. */
@@ -202,11 +209,11 @@ watch(
   { immediate: true },
 )
 
-// Clear restart_required banner once real runtime finishes starting/restarting
+// Clear restart_required banner once runtime settles into `running` after start/restart
 watch(
-  () => runtime.status,
-  (next, prev) => {
-    if (!isMockMode && next === 'running' && prev === 'starting') {
+  () => [runtime.status, runtime.settledRunningSeq] as const,
+  ([next, seq], [prev, prevSeq]) => {
+    if (next === 'running' && (prev === 'starting' || seq > prevSeq)) {
       store.restartRequired = false
     }
   },
@@ -243,7 +250,7 @@ onMounted(() => {
     if (route.name !== 'login') {
       void router.replace({
         name: 'login',
-        query: route.fullPath !== '/prompts' ? { redirect: route.fullPath } : undefined,
+        query: route.fullPath !== '/actor' ? { redirect: route.fullPath } : undefined,
       })
     }
   })

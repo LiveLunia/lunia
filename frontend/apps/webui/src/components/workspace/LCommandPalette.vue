@@ -39,7 +39,7 @@ const inputEl = ref<HTMLInputElement | null>(null)
 
 const currentSection = computed<WorkspaceSection>(() => {
   const s = route.meta.section as WorkspaceSection | undefined
-  return s ?? 'prompts'
+  return s ?? 'actor'
 })
 
 function resetCurrentLayout() {
@@ -62,30 +62,41 @@ function resetCurrentLayout() {
 const actions = computed<CommandAction[]>(() => {
   const list: CommandAction[] = [
     {
-      id: 'nav-prompts',
+      id: 'nav-actor',
       group: '工作区',
-      title: '提示词工作区',
+      title: '角色工作区',
+      subtitle: '基本信息、模型选择、回应规则与提示词',
       shortcut: 'Alt+Q',
-      run: () => void router.push('/prompts'),
+      run: () => void router.push('/actor'),
     },
     {
-      id: 'nav-config',
+      id: 'nav-models',
       group: '工作区',
-      title: '配置中心',
+      title: '模型服务',
+      subtitle: '服务商与模型目录',
       shortcut: 'Alt+W',
-      run: () => void router.push('/config'),
+      run: () => void router.push('/models'),
+    },
+    {
+      id: 'nav-platforms',
+      group: '工作区',
+      title: '平台接入',
+      subtitle: '连接配置与平台状态',
+      shortcut: 'Alt+E',
+      run: () => void router.push('/platforms'),
     },
     {
       id: 'nav-runtime',
       group: '工作区',
       title: '运行日志',
-      shortcut: 'Alt+E',
+      shortcut: 'Alt+R',
       run: () => void router.push('/runtime'),
     },
     {
       id: 'nav-settings',
       group: '工作区',
-      title: '管理设置',
+      title: '设置',
+      subtitle: '安全认证、运行限制与服务状态',
       shortcut: 'Alt+T',
       run: () => void router.push('/settings'),
     },
@@ -97,7 +108,6 @@ const actions = computed<CommandAction[]>(() => {
         id: 'nav-plugins',
         group: '工作区',
         title: '插件与扩展管理',
-        shortcut: 'Alt+R',
         run: () => void router.push('/plugins'),
       },
       {
@@ -183,12 +193,12 @@ const actions = computed<CommandAction[]>(() => {
   for (const doc of store.prompts) {
     list.push({
       id: `prompt-${doc.id}`,
-      group: '提示词文档',
+      group: '角色 · 提示词',
       title: `编辑 ${doc.shortLabel} · ${doc.title}`,
       subtitle: doc.filePath,
       run: () => {
-        store.activePromptId = doc.id
-        void router.push('/prompts')
+        store.selectPromptModule(doc.id)
+        void router.push('/actor')
       },
     })
   }
@@ -196,64 +206,70 @@ const actions = computed<CommandAction[]>(() => {
   if (isMockMode) {
     list.push({
       id: 'prompt-injections',
-      group: '提示词文档',
+      group: '角色 · 提示词',
       title: '管理动态注入序列 (Injections)',
       run: () => {
-        store.activePromptId = 'injections'
-        void router.push('/prompts')
+        store.selectPromptModule('injections')
+        void router.push('/actor')
       },
     })
   }
 
   list.push(
     {
-      id: 'cfg-providers',
-      group: '配置分组',
-      title: '配置：模型服务商 (llm.providers)',
+      id: 'cfg-actor',
+      group: '角色',
+      title: '角色：基本与回应 (actor)',
       run: () => {
-        store.activeConfigSection = 'providers'
-        store.configDiffOpen = false
-        void router.push('/config')
+        store.selectActorProfile()
+        void router.push('/actor')
+      },
+    },
+    {
+      id: 'cfg-providers',
+      group: '模型服务',
+      title: '模型服务：服务商 (llm.providers)',
+      run: () => {
+        store.selectModelsTab('providers')
+        void router.push('/models')
       },
     },
     {
       id: 'cfg-models',
-      group: '配置分组',
-      title: '配置：模型路由与参数 (llm.models)',
+      group: '模型服务',
+      title: '模型服务：模型目录 (llm.models)',
       run: () => {
-        store.activeConfigSection = 'models'
-        store.configDiffOpen = false
-        void router.push('/config')
-      },
-    },
-    {
-      id: 'cfg-actor',
-      group: '配置分组',
-      title: '配置：角色与回应边界 (actor)',
-      run: () => {
-        store.activeConfigSection = 'actor'
-        store.configDiffOpen = false
-        void router.push('/config')
+        store.selectModelsTab('models')
+        void router.push('/models')
       },
     },
     {
       id: 'cfg-napcat',
-      group: '配置分组',
-      title: '配置：平台接入 (napcat)',
+      group: '平台接入',
+      title: '平台接入：QQ · NapCat',
       run: () => {
-        store.activeConfigSection = 'napcat'
-        store.configDiffOpen = false
-        void router.push('/config')
+        store.selectPlatformTab('napcat')
+        void router.push('/platforms')
+      },
+    },
+    {
+      id: 'cfg-limits',
+      group: '设置',
+      title: '设置：框架运行限制 (harness)',
+      run: () => {
+        store.selectSettingsTab('limits')
+        void router.push('/settings')
       },
     },
     {
       id: 'cfg-diff',
-      group: '配置分组',
+      group: '配置变更',
       title: '查看 config.yaml 变更对比',
       shortcut: 'Ctrl+D',
       run: () => {
+        store.selectModelsTab('providers')
         store.configDiffOpen = true
-        void router.push('/config')
+        void router.push('/models')
       },
     },
   )

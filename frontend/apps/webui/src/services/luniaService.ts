@@ -1,5 +1,6 @@
 import { parse as parseYaml, stringify as stringifyYaml, YAMLParseError } from 'yaml'
 import { isMockMode } from '@/config/runtimeMode'
+import { extractMarkdownHeadings } from '@/lib/promptImport'
 import { cloneDeep, estimateTokens, formatClock, formatShortClock } from '@/lib/utils'
 import {
   createInitialSnapshot,
@@ -14,8 +15,10 @@ import {
 import type { BootstrapPayload, LuniaApi } from '@/services/api'
 import type {
   ActivityEvent,
+  ActorPolicyMode,
   AssembledMessage,
   AssembledPromptPreview,
+  AssembledPromptSegment,
   ConfigDomainSection,
   LogEntry,
   LuniaConfig,
@@ -27,10 +30,22 @@ import type {
   ValidationResult,
 } from '@/types/lunia'
 
+const QQ_ID_PATTERN = /^[1-9][0-9]*$/
+const VALID_POLICY_MODES = new Set<ActorPolicyMode>(['blocked', 'listen', 'interact'])
+
 function configToRawObject(config: LuniaConfig) {
   const napcat: Record<string, unknown> = {
     adapter_id: config.napcat.adapterId,
     url: config.napcat.url,
+  }
+  if (config.napcat.accountId.trim()) {
+    napcat.account_id = config.napcat.accountId.trim()
+  }
+  if (config.napcat.eventFilter !== null) {
+    napcat.event_filter = {
+      groups: config.napcat.eventFilter.groups === null ? null : [...config.napcat.eventFilter.groups],
+      private: config.napcat.eventFilter.private === null ? null : [...config.napcat.eventFilter.private],
+    }
   }
   if (isMockMode && config.napcat.tokenEnv) {
     napcat.token_env = config.napcat.tokenEnv
@@ -43,6 +58,12 @@ function configToRawObject(config: LuniaConfig) {
     response: {
       private_allowlist: config.actor.response.privateAllowlist,
       group_trigger: config.actor.response.groupTrigger,
+    },
+    policy: {
+      groups: { ...config.actor.policy.groups },
+      private: { ...config.actor.policy.private },
+      ignore_prefixes: [...config.actor.policy.ignorePrefixes],
+      ignore_patterns: [...config.actor.policy.ignorePatterns],
     },
   }
   if (isMockMode && config.actor.toolModel) {
@@ -260,15 +281,77 @@ export class LuniaMockService implements LuniaApi {
       line: this.findYamlLine(src, issue.path),
     })
 
+    if (!config.napcat.adapterId.trim()) {
+      issues.push(
+        withLine({
+          path: 'napcat.adapter_id',
+          section: 'napcat',
+          severity: 'error',
+          message: '适配器标识不能为空',
+        }),
+      )
+    }
     if (!config.napcat.url.trim() || !/^wss?:\/\//.test(config.napcat.url.trim())) {
       issues.push(
         withLine({
           path: 'napcat.url',
           section: 'napcat',
           severity: 'error',
-          message: 'NapCat 地址必须以 ws:// 或 wss:// 开头',
+          message: 'WebSocket 地址必须以 ws:// 或 wss:// 开头',
         }),
       )
+    }
+    if (config.napcat.accountId.trim() && !QQ_ID_PATTERN.test(config.napcat.accountId.trim())) {
+      issues.push(
+        withLine({
+          path: 'napcat.account_id',
+          section: 'napcat',
+          severity: 'error',
+          message: '预期登录 QQ 号必须为非零开头的纯数字',
+        }),
+      )
+    }
+    if (config.napcat.eventFilter !== null) {
+      for (const kind of ['groups', 'private'] as const) {
+        const list = config.napcat.eventFilter[kind]
+        if (list === null) continue
+        const invalidId = list.find((id) => !QQ_ID_PATTERN.test(id.trim()))
+        if (invalidId !== undefined) {
+          issues.push(
+            withLine({
+              path: `napcat.event_filter.${kind}`,
+              section: 'napcat',
+              severity: 'error',
+              message: `${kind === 'groups' ? '群号' : 'QQ 号'} "${invalidId}" 格式无效（必须为非零开头纯数字）`,
+            }),
+          )
+        }
+      }
+    }
+    for (const pattern of config.actor.policy.ignorePatterns) {
+      if (!pattern.trim()) {
+        issues.push(
+          withLine({
+            path: 'actor.policy.ignore_patterns',
+            section: 'actor',
+            severity: 'error',
+            message: '屏蔽正则表达式不能为空',
+          }),
+        )
+        continue
+      }
+      try {
+        new RegExp(pattern)
+      } catch {
+        issues.push(
+          withLine({
+            path: 'actor.policy.ignore_patterns',
+            section: 'actor',
+            severity: 'error',
+            message: `正则表达式 "${pattern}" 语法无效`,
+          }),
+        )
+      }
     }
     if (!Number.isInteger(config.harness.maxTurns) || config.harness.maxTurns < 1) {
       issues.push(
@@ -277,6 +360,26 @@ export class LuniaMockService implements LuniaApi {
           section: 'harness',
           severity: 'error',
           message: 'max_turns 必须为大于等于 1 的整数',
+        }),
+      )
+    }
+    if (!config.actor.name.trim()) {
+      issues.push(
+        withLine({
+          path: 'actor.name',
+          section: 'actor',
+          severity: 'error',
+          message: '角色名称不能为空',
+        }),
+      )
+    }
+    if (!config.actor.id.trim()) {
+      issues.push(
+        withLine({
+          path: 'actor.id',
+          section: 'actor',
+          severity: 'error',
+          message: '角色标识不能为空',
         }),
       )
     }
@@ -395,6 +498,19 @@ export class LuniaMockService implements LuniaApi {
           }),
         )
       }
+      if (
+        m.generation.max_tokens !== null &&
+        (!Number.isInteger(m.generation.max_tokens) || m.generation.max_tokens < 1)
+      ) {
+        issues.push(
+          withLine({
+            path: `llm.models.${m.alias}.generation.max_tokens`,
+            section: 'models',
+            severity: 'error',
+            message: 'max_tokens 必须为大于等于 1 的整数',
+          }),
+        )
+      }
     }
     if (!modelAliases.has(config.actor.chatModel)) {
       issues.push(
@@ -425,6 +541,18 @@ export class LuniaMockService implements LuniaApi {
       if (doc.napcat) {
         next.napcat.adapterId = String(doc.napcat.adapter_id ?? next.napcat.adapterId)
         next.napcat.url = String(doc.napcat.url ?? next.napcat.url)
+        next.napcat.accountId = doc.napcat.account_id ? String(doc.napcat.account_id) : ''
+        if ('event_filter' in doc.napcat) {
+          const ef = doc.napcat.event_filter
+          if (ef === null || ef === undefined) {
+            next.napcat.eventFilter = null
+          } else if (typeof ef === 'object') {
+            next.napcat.eventFilter = {
+              groups: Array.isArray(ef.groups) ? ef.groups.map(String) : null,
+              private: Array.isArray(ef.private) ? ef.private.map(String) : null,
+            }
+          }
+        }
         next.napcat.tokenEnv = String(doc.napcat.token_env ?? next.napcat.tokenEnv)
       }
       if (doc.llm?.providers && typeof doc.llm.providers === 'object') {
@@ -472,6 +600,27 @@ export class LuniaMockService implements LuniaApi {
             next.actor.response.privateAllowlist = doc.actor.response.private_allowlist.map(String)
           }
         }
+        if (doc.actor.policy && typeof doc.actor.policy === 'object') {
+          const parseModeMap = (raw: unknown): Record<string, ActorPolicyMode> => {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+            const out: Record<string, ActorPolicyMode> = {}
+            for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+              const mode = String(v) as ActorPolicyMode
+              if (k.trim() && VALID_POLICY_MODES.has(mode)) out[k] = mode
+            }
+            return out
+          }
+          next.actor.policy = {
+            groups: parseModeMap(doc.actor.policy.groups),
+            private: parseModeMap(doc.actor.policy.private),
+            ignorePrefixes: Array.isArray(doc.actor.policy.ignore_prefixes)
+              ? doc.actor.policy.ignore_prefixes.map(String).filter((s: string) => s.length > 0)
+              : [],
+            ignorePatterns: Array.isArray(doc.actor.policy.ignore_patterns)
+              ? doc.actor.policy.ignore_patterns.map(String).filter((s: string) => s.length > 0)
+              : [],
+          }
+        }
       }
       return { config: next, validation: this.validateConfig(next, yamlText) }
     } catch (err) {
@@ -502,25 +651,57 @@ export class LuniaMockService implements LuniaApi {
   ): AssembledPromptPreview {
     const startParts: string[] = []
     const startSources: string[] = []
+    const startSegments: AssembledPromptSegment[] = []
 
     for (const id of ['system', 'personality', 'perception', 'xmlite'] as const) {
       const doc = prompts.find((p) => p.id === id)
       if (doc && doc.source !== 'inactive' && doc.content.trim()) {
-        startParts.push(doc.content.trim())
+        const trimmed = doc.content.trim()
+        startParts.push(trimmed)
         startSources.push(doc.shortLabel)
+        startSegments.push({
+          id: `prompt:${doc.id}`,
+          source: doc.shortLabel,
+          label: doc.title,
+          promptId: doc.id,
+          filePath: doc.filePath,
+          content: trimmed,
+          charCount: trimmed.length,
+          estimatedTokens: estimateTokens(trimmed),
+          headings: doc.language === 'markdown' ? extractMarkdownHeadings(doc.content) : [],
+        })
       }
     }
+    // Faithful to src/lunia/actor/actor.py _build_injections runtime hints
     if (opts.hasImages && prompts.length > 0) {
-      startParts.push(
-        '【按需媒体感知已激活】本轮对话包含未检视图片 [图片 #1]，需要看清画面时输出 <perceive>#1</perceive>。',
-      )
+      const text = '[本次可用：perceive]'
+      startParts.push(text)
       startSources.push('perceive')
+      startSegments.push({
+        id: 'runtime:perceive',
+        source: 'perceive',
+        label: '运行时媒体感知提示',
+        promptId: null,
+        content: text,
+        charCount: text.length,
+        estimatedTokens: estimateTokens(text),
+        headings: [],
+      })
     }
     if (opts.observing && prompts.length > 0) {
-      startParts.push(
-        '【观察续接模式】系统已附带图片内容，请先以第一人称输出 <observation>...</observation>，再继续回复。',
-      )
+      const text = '[本次可用：observation]'
+      startParts.push(text)
       startSources.push('observation')
+      startSegments.push({
+        id: 'runtime:observation',
+        source: 'observation',
+        label: '运行时观察续接提示',
+        promptId: null,
+        content: text,
+        charCount: text.length,
+        estimatedTokens: estimateTokens(text),
+        headings: [],
+      })
     }
 
     const activeInjections = injections.filter((i) => i.enabled && i.content.trim())
@@ -529,9 +710,22 @@ export class LuniaMockService implements LuniaApi {
       if (inj.mode === 'replace') {
         startParts.length = 0
         startSources.length = 0
+        startSegments.length = 0
       }
-      startParts.push(inj.content.trim())
-      startSources.push(`inj:${inj.key}`)
+      const trimmed = inj.content.trim()
+      const src = `inj:${inj.key}`
+      startParts.push(trimmed)
+      startSources.push(src)
+      startSegments.push({
+        id: `inj:${inj.id}`,
+        source: src,
+        label: `动态注入 · ${inj.key}`,
+        promptId: isMockMode ? 'injections' : null,
+        content: trimmed,
+        charCount: trimmed.length,
+        estimatedTokens: estimateTokens(trimmed),
+        headings: [],
+      })
     }
 
     const messages: AssembledMessage[] = []
@@ -545,6 +739,7 @@ export class LuniaMockService implements LuniaApi {
         content: sysContent,
         charCount: sysContent.length,
         estimatedTokens: estimateTokens(sysContent),
+        segments: startSegments,
       })
     }
 

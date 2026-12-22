@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { AlertCircle, ArrowRight, ChevronDown, Eye, EyeOff, RefreshCw } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, Eye, EyeOff, RefreshCw } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { LButton, LFloatingPanel, LInput } from '@lunia/ui'
+import { LButton, LFloatingPanel, LHelpPopover, LInput } from '@lunia/ui'
+import CopyIconButton from '@/components/workspace/CopyIconButton.vue'
 import { isMockMode } from '@/config/runtimeMode'
 import { MOCK_AUTH_DEFAULTS } from '@/mocks/authData'
 import { useAuthStore } from '@/stores/authStore'
@@ -16,7 +17,6 @@ const system = useSystemStore()
 const password = ref('')
 const showPassword = ref(false)
 const remember = ref(false)
-const helpOpen = ref(false)
 
 const formError = ref<string | null>(null)
 const passwordError = ref<string | null>(null)
@@ -33,10 +33,10 @@ function clearErrors() {
 function resolveSafeRedirect(): string {
   const raw = Array.isArray(route.query.redirect) ? route.query.redirect[0] : route.query.redirect
   if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw === '/login') {
-    return '/prompts'
+    return '/actor'
   }
   if (!isMockMode && (raw.startsWith('/plugins') || raw.startsWith('/studio'))) {
-    return '/prompts'
+    return '/actor'
   }
   return raw
 }
@@ -95,10 +95,24 @@ onMounted(() => {
 <template>
   <div class="lunia-dot-bg flex min-h-screen w-screen items-center justify-center px-5 py-10 text-[var(--text-primary)]">
     <LFloatingPanel as="main" class="w-full max-w-[384px] p-7">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <h1 class="lunia-title text-[24px] leading-none tracking-[-0.02em] text-[var(--accent-primary)]">
           Lunia
         </h1>
+
+        <LHelpPopover label="首次获取密码或忘记密码" title="管理密码帮助" side="bottom" align="end" width-class="w-80">
+          <p>首次启动服务时，随机管理密码仅在终端输出一次。</p>
+          <div class="flex items-center justify-between gap-2 rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-app)] px-2.5 py-1.5">
+            <code class="truncate font-mono text-[length:var(--font-size-micro)] text-[var(--text-primary)]">
+              lunia reset-password
+            </code>
+            <CopyIconButton text="lunia reset-password" tooltip="复制重置命令" toast-title="已复制命令" size="sm" />
+          </div>
+          <p class="text-[var(--text-muted)]">
+            若使用自定义 Home（<code class="font-mono text-[var(--text-secondary)]">--home</code> 或
+            <code class="font-mono text-[var(--text-secondary)]">LUNIA_HOME</code>），重置密码时请指定相同的工作空间。
+          </p>
+        </LHelpPopover>
       </div>
 
       <div
@@ -158,7 +172,7 @@ onMounted(() => {
               <Eye v-else class="h-4 w-4" :stroke-width="1.8" />
             </button>
           </div>
-          <p v-if="passwordError" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
+          <p v-if="passwordError" role="alert" class="text-[length:var(--font-size-sm)] text-[var(--status-danger)]">
             {{ passwordError }}
           </p>
         </label>
@@ -196,39 +210,6 @@ onMounted(() => {
           <ArrowRight v-if="!auth.submitting" class="h-4 w-4" />
         </LButton>
       </form>
-
-      <div class="mt-5 border-t border-[var(--border-subtle)] pt-4">
-        <button
-          type="button"
-          :aria-expanded="helpOpen"
-          class="flex w-full items-center justify-between text-left text-[length:var(--font-size-sm)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-          @click="helpOpen = !helpOpen"
-        >
-          <span>首次获取密码或忘记密码</span>
-          <ChevronDown
-            class="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
-            :class="helpOpen ? 'rotate-180' : ''"
-          />
-        </button>
-
-        <div
-          v-if="helpOpen"
-          class="mt-3 space-y-2 text-[length:var(--font-size-sm)] leading-[var(--leading-body)] text-[var(--text-secondary)]"
-        >
-          <p>首次启动服务时，随机管理密码仅在终端输出一次。</p>
-          <p>
-            忘记密码可在终端执行
-            <code class="whitespace-nowrap rounded-[var(--radius-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[length:var(--font-size-micro)] text-[var(--text-primary)]">
-              lunia reset-password
-            </code>
-            重置。
-          </p>
-          <p class="text-[var(--text-muted)]">
-            若使用自定义 Home（<code class="font-mono text-[var(--text-secondary)]">--home</code> 或
-            <code class="font-mono text-[var(--text-secondary)]">LUNIA_HOME</code>），重置密码时请指定相同的工作空间。
-          </p>
-        </div>
-      </div>
     </LFloatingPanel>
   </div>
 </template>
