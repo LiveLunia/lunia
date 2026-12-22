@@ -15,7 +15,14 @@ llm:
         reasoning_effort: null
 harness:
   max_turns: 20
+application:
+  display_timezone: UTC
 actor:
+  context:
+    token_budget: 16384
+    trim_turns: 2
+    time_gap_minutes: 30
+    timezone: UTC
   id: default
   name: Lunia
   injections: []

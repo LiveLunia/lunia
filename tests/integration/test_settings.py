@@ -280,3 +280,23 @@ def test_policy_legacy_and_omitted_fields(tmp_path):
         assert s["config"]["actor"]["policy"]["groups"] == {"10": "listen"}
         assert s["config"]["napcat"]["event_filter"]["private"] == []
         assert s["config"]["napcat"]["account_id"] == "1"
+
+
+def test_independent_timezones_and_context(tmp_path):
+    with api(tmp_path) as c:
+        s = c.get("config").json()
+        cfg = s["config"]
+        assert cfg["actor"]["context"]["trim_turns"] == 2
+        body = {"config": cfg, "revision": s["revision"]}
+        cfg["application"]["display_timezone"] = "Asia/Shanghai"
+        cfg["actor"]["context"]["timezone"] = "Unknown/Zone"
+        assert "invalid_timezone" in c.post("config/validate", json=body).text
+        cfg["actor"]["context"]["timezone"] = "America/New_York"
+        cfg["actor"]["context"]["token_budget"] = 0
+        assert c.post("config/validate", json=body).status_code == 422
+        cfg["actor"]["context"]["token_budget"] = 8192
+        cfg["llm"]["models"]["chat"]["context_window"] = 32768
+        out = c.put("config", json=body).raise_for_status().json()["config"]
+        assert out["application"] == cfg["application"]
+        assert out["actor"]["context"] == cfg["actor"]["context"]
+        assert out["llm"]["models"]["chat"]["context_window"] == 32768

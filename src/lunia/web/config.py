@@ -15,6 +15,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from lunia.actor.policy import ActorPolicy
+from lunia.actor.settings import ContextSettings
 from lunia.adapters.napcat.filter import EventFilter, QQId
 from lunia.config import ConfigError, _url, parse_config, pin_actor_id
 from lunia.local import (
@@ -48,6 +49,7 @@ class Generation(Fields):
 
 
 class Model(Fields):
+    context_window: int | None = Field(default=None, gt=0)
     provider: str
     model_id: str
     generation: Generation | None = None
@@ -71,6 +73,7 @@ class ResponsePolicy(Fields):
 
 
 class Actor(Fields):
+    context: ContextSettings = Field(default_factory=ContextSettings)
     policy: ActorPolicy = Field(default_factory=ActorPolicy)
     id: str
     name: str
@@ -79,14 +82,19 @@ class Actor(Fields):
 
 
 class Harness(Fields):
-    max_turns: int
+    max_turns: int = 20
+
+
+class ApplicationSettings(Fields):
+    display_timezone: str = "UTC"
 
 
 class Editable(Fields):
+    application: ApplicationSettings = Field(default_factory=ApplicationSettings)
     napcat: NapCat
     llm: LLM
     actor: Actor
-    harness: Harness
+    harness: Harness = Field(default_factory=Harness)
 
 
 class Revision(Fields):
@@ -158,7 +166,8 @@ def project(doc: dict) -> Editable:
         dict(
             napcat=select(NapCat, doc["napcat"]),
             actor=actor,
-            harness=select(Harness, doc["harness"]),
+            harness=select(Harness, doc.get("harness", {})),
+            application=select(ApplicationSettings, doc.get("application", {})),
             llm=dict(
                 providers={k: select(Provider, v) for k, v in llm["providers"].items()},
                 models=models,
@@ -226,6 +235,10 @@ def editing():
         ) as exc:
             message = "请检查 YAML、模型引用和提示词"
             if isinstance(exc, ConfigError):
+                if str(exc).startswith("timezone "):
+                    raise AuthError(
+                        422, "invalid_timezone", "请使用有效的 IANA 时区名称"
+                    ) from None
                 if str(exc).startswith("actor.policy.ignore_patterns"):
                     raise AuthError(
                         422, "invalid_pattern", "角色过滤正则表达式无效"
@@ -318,6 +331,14 @@ class Settings:
         ) and body.config.actor.id != doc["actor"]["id"]:
             raise AuthError(409, "actor_id_locked", "角色 ID 已固定，只可修改显示名称")
         changes = body.config.model_dump()
+        for section in ("application", "harness"):
+            if section not in body.config.model_fields_set:
+                changes.pop(section)
+        if "context" not in body.config.actor.model_fields_set:
+            changes["actor"].pop("context")
+        for alias, model in body.config.llm.models.items():
+            if "context_window" not in model.model_fields_set:
+                changes["llm"]["models"][alias].pop("context_window")
         for key in ("event_filter", "account_id"):
             if key not in body.config.napcat.model_fields_set:
                 changes["napcat"].pop(key)

@@ -142,7 +142,7 @@ def test_recall_formats_the_operator_and_original_sender(
 
 BASE_MS = int(datetime(2026, 1, 1, 15, 45, tzinfo=UTC).timestamp() * 1000)
 LOCATION = "[QQ][群聊 | 夜谈群]"
-HEADER = f"—— 2026-01-01 15:45 ——\n\n{LOCATION}\n\n"
+HEADER = f"—— 2026-01-01 周四 15:45 ——\n\n{LOCATION}\n\n"
 TEXT = replace(MESSAGE, payload=MessagePayload("42", (TextSegment("你好"),)))
 BODY = "(小明)群名片:\n  [m1] 你好"
 
@@ -241,7 +241,7 @@ def test_location_change_repeats_header_even_when_names_match(
     ]
 
 
-@pytest.mark.parametrize("gap_ms", [1_800_000, 1_800_001])
+@pytest.mark.parametrize("gap_ms", [1_800_001, 1_800_100])
 def test_gap_is_measured_from_last_event_in_previous_block(gap_ms: int) -> None:
     first = envelope(TEXT)
     second = envelope(TEXT, 1_799_999)
@@ -271,9 +271,13 @@ def test_midnight_uses_supplied_timezone_for_grouping_and_markers() -> None:
     ]
     assert render(events, timezone=timezone(timedelta(hours=8))) == [
         PerceptionBlock(
-            f"—— 2026-01-01 23:45 ——\n\n{LOCATION}\n\n{BODY}", (first.event_id,), False
+            f"—— 2026-01-01 周四 23:45 ——\n\n{LOCATION}\n\n{BODY}",
+            (first.event_id,),
+            False,
         ),
-        PerceptionBlock("—— 2026-01-02 00:00 ——\n\n" + BODY, (second.event_id,), False),
+        PerceptionBlock(
+            "—— 2026-01-02 周五 00:00 ——\n\n" + BODY, (second.event_id,), False
+        ),
     ]
 
 
@@ -284,3 +288,17 @@ def test_manual_account_message_is_not_role_feedback():
     a, b = render([manual, own])
     assert not a.is_self and "本账号" in a.content
     assert b.is_self
+
+
+def test_gap_threshold_is_strict():
+    prev = envelope(TEXT)
+    assert (
+        "——"
+        not in render([envelope(TEXT, 60000)], previous=prev, time_gap_minutes=1)[
+            0
+        ].content
+    )
+    assert (
+        "—— 15:46 ——"
+        in render([envelope(TEXT, 60001)], previous=prev, time_gap_minutes=1)[0].content
+    )

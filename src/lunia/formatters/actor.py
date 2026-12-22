@@ -23,7 +23,7 @@ from .models import PerceptionBlock
 from .segments import format_display_name, format_segments
 from .ui import format_location
 
-_TIME_GAP_MS = 30 * 60 * 1000
+_WEEKDAYS = "一二三四五六日"
 
 
 def _format_actor_name(event: LuniaEvent) -> str:
@@ -95,6 +95,7 @@ def _can_merge(
     previous: EventEnvelope,
     current: EventEnvelope,
     timezone: tzinfo,
+    gap_ms: int,
 ) -> bool:
     prev = previous.event
     curr = current.event
@@ -111,7 +112,7 @@ def _can_merge(
         and bool(prev.actor_id.strip())
         and prev.actor_id == curr.actor_id
         and previous.is_lunia_message == current.is_lunia_message
-        and 0 <= current.created_at - previous.created_at < _TIME_GAP_MS
+        and 0 <= current.created_at - previous.created_at <= gap_ms
         and (
             _event_time(previous, timezone).date()
             == _event_time(current, timezone).date()
@@ -122,11 +123,12 @@ def _can_merge(
 def _group_events(
     envelopes: Sequence[EventEnvelope],
     timezone: tzinfo,
+    gap_ms: int,
 ) -> list[list[EventEnvelope]]:
     groups: list[list[EventEnvelope]] = []
 
     for envelope in envelopes:
-        if groups and _can_merge(groups[-1][-1], envelope, timezone):
+        if groups and _can_merge(groups[-1][-1], envelope, timezone, gap_ms):
             groups[-1].append(envelope)
         else:
             groups.append([envelope])
@@ -148,18 +150,19 @@ def _format_time_marker(
     current: EventEnvelope,
     previous: EventEnvelope | None,
     timezone: tzinfo,
+    gap_ms: int,
 ) -> str | None:
     now = _event_time(current, timezone)
 
     if previous is None:
-        return now.strftime("—— %Y-%m-%d %H:%M ——")
+        return f"—— {now:%Y-%m-%d} 周{_WEEKDAYS[now.weekday()]} {now:%H:%M} ——"
 
     last = _event_time(previous, timezone)
 
     if now.date() != last.date():
-        return now.strftime("—— %Y-%m-%d %H:%M ——")
+        return f"—— {now:%Y-%m-%d} 周{_WEEKDAYS[now.weekday()]} {now:%H:%M} ——"
 
-    if current.created_at - previous.created_at >= _TIME_GAP_MS:
+    if current.created_at - previous.created_at > gap_ms:
         return now.strftime("—— %H:%M ——")
 
     return None
@@ -296,6 +299,7 @@ def format_actor_events(
     *,
     message_indices: Mapping[str, int],
     timezone: tzinfo = UTC,
+    time_gap_minutes: int = 30,
     previous: EventEnvelope | None = None,
     resource_indices: Mapping[str, int] | None = None,
     notes: Mapping[str, Mapping[int, str]] | None = None,
@@ -304,7 +308,7 @@ def format_actor_events(
 ) -> list[PerceptionBlock]:
     blocks: list[PerceptionBlock] = []
 
-    for group in _group_events(envelopes, timezone):
+    for group in _group_events(envelopes, timezone, time_gap_minutes * 60_000):
         first = group[0]
         event = first.event
         if isinstance(event, ObservationEvent):
@@ -316,6 +320,7 @@ def format_actor_events(
             first,
             previous,
             timezone,
+            time_gap_minutes * 60_000,
         )
 
         if marker is not None:

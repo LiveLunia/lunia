@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
@@ -16,6 +17,7 @@ from lunia.actor.forwards import DEFAULT_FORWARDS, ForwardConfig
 from lunia.actor.pacing import DEFAULT_PACING, PacingConfig
 from lunia.actor.policy import ActorPolicy
 from lunia.actor.quotes import DEFAULT_QUOTES, QuoteConfig
+from lunia.actor.settings import ContextSettings
 from lunia.adapters.napcat.filter import EventFilter, QQId
 from lunia.harness.injection import resolve_injections
 from lunia.harness.models import PromptInjection
@@ -91,6 +93,7 @@ class ActorConfig:
     quotes: QuoteConfig = DEFAULT_QUOTES
     forwards: ForwardConfig = DEFAULT_FORWARDS
     policy: ActorPolicy = field(default_factory=ActorPolicy)
+    context: ContextSettings = field(default_factory=ContextSettings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +105,7 @@ class RuntimeConfig:
     models: dict[str, ModelConfig]
     max_turns: int
     actor: ActorConfig
+    display_timezone: str = "UTC"
 
 
 def _mapping(value: object, path: str) -> Mapping[object, object]:
@@ -273,7 +277,11 @@ def _load_models(
             )
         max_tokens = options.get("max_tokens")
         effort = options.get("reasoning_effort")
+        window = model.get("context_window")
         models[alias] = ModelConfig(
+            context_window=_positive_int(window, f"{path}.context_window")
+            if window is not None
+            else None,
             provider=provider,
             model_id=model_id,
             temperature=temperature,
@@ -342,7 +350,8 @@ def parse_config(
     root = _mapping(raw, "配置根节点")
     napcat = _mapping(root.get("napcat"), "napcat")
     llm = _mapping(root.get("llm"), "llm")
-    harness = _mapping(root.get("harness"), "harness")
+    harness = _mapping(root.get("harness", {}), "harness")
+    application = _mapping(root.get("application", {}), "application")
     actor = _mapping(root.get("actor"), "actor")
     response = _mapping(actor.get("response"), "actor.response")
 
@@ -380,6 +389,20 @@ def parse_config(
     actor_id = _text(actor.get("id"), "actor.id")
     history_path(actor_id, Home(directory))
     try:
+        context = ContextSettings.model_validate(actor.get("context", {}))
+    except ValidationError as exc:
+        raise ConfigError(
+            "actor.context 配置无效，预算、裁剪轮数和间隔须为正整数"
+        ) from exc
+    display = application.get("display_timezone", "UTC")
+    for zone in (context.timezone, display):
+        try:
+            if not isinstance(zone, str):
+                raise ValueError
+            ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+            raise ConfigError("timezone 无效，请使用 IANA 时区名称") from exc
+    try:
         account = TypeAdapter(QQId | None).validate_python(
             napcat.get("account_id"), strict=True
         )
@@ -395,6 +418,7 @@ def parse_config(
     except (re.error, OverflowError, RecursionError) as exc:
         raise ConfigError("actor.policy.ignore_patterns 正则表达式无效") from exc
     return RuntimeConfig(
+        display_timezone=str(display),
         napcat=NapCatConfig(
             account_id=account,
             event_filter=filters,
@@ -407,8 +431,9 @@ def parse_config(
         ),
         providers=providers,
         models=models,
-        max_turns=_positive_int(harness.get("max_turns"), "harness.max_turns"),
+        max_turns=_positive_int(harness.get("max_turns", 20), "harness.max_turns"),
         actor=ActorConfig(
+            context=context,
             policy=policy,
             id=actor_id,
             name=_text(actor.get("name"), "actor.name"),
