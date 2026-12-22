@@ -238,7 +238,12 @@ def format_quote(
         lines.append("[该消息已撤回]")
     if quote.truncated:
         lines.append("[已截断]")
-    header = f"[m{index}] {_format_actor_name(quote.event)}:"
+    author = (
+        "本账号"
+        if quote.event.actor_id == quote.event.account_id and not quote.lunia_sent
+        else _format_actor_name(quote.event)
+    )
+    header = f"[m{index}] {author}:"
     if lines and 0 not in replies:
         header += " " + lines.pop(0)
     if direct:

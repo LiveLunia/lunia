@@ -2,7 +2,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-type QQId = Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
+QQId = Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
 
 
 class EventFilter(BaseModel):

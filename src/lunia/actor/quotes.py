@@ -59,6 +59,7 @@ class Quote:
     replies: dict[int, Quote] = field(default_factory=dict)
     truncated: bool = False
     retained: bool = False
+    lunia_sent: bool = False
 
     def walk(self) -> Iterator[Quote]:
         yield self
@@ -213,6 +214,7 @@ class QuoteReader:
             key,
             envelope.event_id,
             event=envelope.event,
+            lunia_sent=envelope.is_lunia_message,
             retained=key.message_id in self.recalls.retained,
         )
         await self._body(quote, budget, self.config.max_chars_per_level)
@@ -224,10 +226,19 @@ class QuoteReader:
         return quote
 
     async def read_message(
-        self, key: MessageKey, event: MessageEvent, anchor: str
+        self,
+        key: MessageKey,
+        event: MessageEvent,
+        anchor: str,
+        *,
+        lunia_sent: bool = False,
     ) -> Quote:
         quote = Quote(
-            key, anchor, event=event, retained=key.message_id in self.recalls.retained
+            key,
+            anchor,
+            event=event,
+            lunia_sent=lunia_sent,
+            retained=key.message_id in self.recalls.retained,
         )
         await self._body(quote, _Budget(MAX_READ_CHARS), MAX_READ_CHARS)
         for i, segment in enumerate(quote.segments):
@@ -438,7 +449,14 @@ class TurnQuotes:
                 index = next(i for i, k in self._snapshot.items() if k == key)
                 failure = f"上一请求中的 m{index} {reason}"
                 continue
-            self._loaded[key] = await reader.read_message(key, event, anchor)
+            self._loaded[key] = await reader.read_message(
+                key,
+                event,
+                anchor,
+                lunia_sent=cached.lunia_sent
+                if cached
+                else bool(result.envelope and result.envelope.is_lunia_message),
+            )
         media = [
             (seg, q.anchor)
             for q in self._loaded.values()

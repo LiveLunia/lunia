@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 
 from lunia.actor.context import Context
+from lunia.actor.policy import ActorPolicy
 from lunia.actor.quotes import QuoteConfig, RemoteQuotes, TurnQuotes
 from lunia.actor.targets import RequestTargets
 from lunia.actor.vision import TurnImages
@@ -527,6 +528,13 @@ def test_forward_snapshot_limits_and_recall(history, tmp_path):
                 ForwardNode(
                     "外人",
                     (
+                        TextSegment("/blocked"),
+                        ImageSegment(None, "https://media.test/secret"),
+                    ),
+                ),
+                ForwardNode(
+                    "外人",
+                    (
                         TextSegment("秘密"),
                         ImageSegment("base64://aW1n", "https://bad.test/file"),
                         RecordSegment(None, None, "C:/local"),
@@ -535,7 +543,13 @@ def test_forward_snapshot_limits_and_recall(history, tmp_path):
                     ),
                 ),
             )
-            turn = TurnForwards(ctx, provider, store, ForwardConfig(max_depth=1))
+            turn = TurnForwards(
+                ctx,
+                provider,
+                store,
+                ForwardConfig(max_depth=1),
+                ActorPolicy(ignore_prefixes=["/"]),
+            )
             assert not turn.select(Perceive(99))
             assert turn.select(Perceive(1))
             ctx.resources.temporary(["quote"])
@@ -543,7 +557,8 @@ def test_forward_snapshot_limits_and_recall(history, tmp_path):
             await ctx.sync(history, KEY)
             block = await turn.project(ctx, {})
             assert (
-                "秘密" in block
+                "/blocked" not in block
+                and "秘密" in block
                 and "[图片 #4]" in block
                 and "[语音 #5]" in block
                 and "[视频 #6]" in block
@@ -608,5 +623,30 @@ def test_shared_image_after_recall_matches_cold_restore(history):
         await restored.sync(history, KEY)
         assert ctx._notes == restored._notes == {second.event_id: {0: "纸箱里的猫"}}
         assert (await history.get(last.event_id)) == last
+
+    asyncio.run(run())
+
+
+def test_filtered_quote_never_registers_images(history):
+    from unittest.mock import AsyncMock
+
+    from lunia.core.providers import AdapterProviders
+
+    async def run():
+        anchor = message("1", ReplySegment("2"))
+        await history.append(anchor)
+        provider, resources = AsyncMock(), AsyncMock()
+        provider.read_message.return_value = message(
+            "2", ImageSegment(None, None), TextSegment("/hidden")
+        ).event
+        remote = RemoteQuotes(
+            {"main": AdapterProviders(message=provider)},
+            resources,
+            policy=ActorPolicy(ignore_prefixes=["/"]),
+        )
+        assert (
+            await remote.fetch(MessageKey(KEY, "2"), anchor.event_id, history) is None
+        )
+        resources.register_persistent.assert_not_called()
 
     asyncio.run(run())

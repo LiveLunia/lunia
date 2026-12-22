@@ -279,6 +279,7 @@ def test_midnight_uses_supplied_timezone_for_grouping_and_markers() -> None:
 
 def test_manual_account_message_is_not_role_feedback():
     manual = envelope(replace(TEXT, actor_id="1"))
+    assert isinstance(manual.event, MessageEvent)
     own = replace(envelope(manual.event, 1), lunia_sent=True)
     a, b = render([manual, own])
     assert not a.is_self and "本账号" in a.content

@@ -63,7 +63,8 @@ class NapCatAdapter:
             account=lambda: self._account_id,
             publish=bus.publish,
             allowed=lambda key: (
-                self._account_id == key.account_id
+                key.platform == "qq"
+                and self._account_id == key.account_id
                 and self._filter.allows(key.conversation_type, key.conversation_id)
             ),
         )
