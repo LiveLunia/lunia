@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -85,6 +86,10 @@ class ResourceStore:
             asyncio.create_task(self._persist_pending(), name=f"resource-write-{i}")
             for i in range(self._concurrency)
         ]
+
+    @property
+    def workers(self) -> tuple[asyncio.Task[None], ...]:
+        return tuple(self._workers)
 
     def _persistent(self) -> ResourceRepository:
         if self._close_task is not None:
@@ -191,6 +196,8 @@ class ResourceStore:
                 try:
                     async with self._semaphore:
                         await self._save(record)
+                except sqlite3.Error:
+                    raise
                 except Exception as exc:
                     reason = type(exc).__name__
                     await repo.failed(resource_id, reason)

@@ -110,7 +110,8 @@ class Runtime:
             history=self.history,
             publish=self.bus.publish,
             resources=self.resources,
-            max_turns=config.max_turns,
+            context=config.actor.context,
+            model_config=config.models[config.actor.chat_model],
             perception_prompt=config.actor.perception_prompt,
             injections=config.actor.injections,
             pacing=config.actor.pacing,
@@ -160,7 +161,7 @@ class Runtime:
             await self.resources.start()
             delivery = await self.bus.start()
             perception = self.actor_consumer.start()
-            queue_workers = (delivery, perception)
+            queue_workers = (delivery, perception, *self.resources.workers)
             response = self.actor.start()
 
             await self.adapter.start()
@@ -169,6 +170,9 @@ class Runtime:
             connection = asyncio.create_task(self.adapter.run())
             try:
                 workers = {delivery: "EventBus", perception: "感知", response: "响应"}
+                workers.update(
+                    {task: task.get_name() for task in self.resources.workers}
+                )
                 done, _ = await asyncio.wait(
                     [connection, *workers], return_when=asyncio.FIRST_COMPLETED
                 )

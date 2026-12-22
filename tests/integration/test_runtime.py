@@ -1467,3 +1467,28 @@ def test_adapter_and_actor_policy(runtime_config, monkeypatch):
             assert await db.execute_fetchall("SELECT count(*) FROM resources") == [(0,)]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["cancel", "error", "return"])
+def test_runtime_supervises_resource_workers(runtime_config, monkeypatch, failure):
+    async def run():
+        rt = Runtime(runtime_config)
+
+        async def connection(client):
+            await asyncio.Future()
+
+        async def worker():
+            await rt.started.wait()
+            if failure == "cancel":
+                raise asyncio.CancelledError
+            if failure == "error":
+                raise RuntimeError("repository unavailable")
+
+        monkeypatch.setattr(NapCatClient, "run", connection)
+        monkeypatch.setattr(rt.resources, "_persist_pending", worker)
+        with pytest.raises(RuntimeError, match="resource-write|repository unavailable"):
+            await asyncio.wait_for(rt.run(), 3)
+        assert all(t.done() for t in rt.resources.workers)
+        assert rt.adapter._task is None
+
+    asyncio.run(run())

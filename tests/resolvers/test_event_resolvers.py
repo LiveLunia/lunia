@@ -481,3 +481,35 @@ def test_group_mentions_use_scoped_names(card, name):
         format_segments(result.payload.segments).strip() == f"@{name} @{name} @全体成员"
     )
     assert "@7 " in format_segments(event.payload.segments)
+
+
+def test_targets_share_timeout_and_keep_partial_cache(monkeypatch):
+    from lunia.core.events.models import AtSegment
+
+    monkeypatch.setattr("lunia.resolvers.event.LOOKUP_SECONDS", 0.04)
+
+    async def run():
+        user = AsyncMock(spec=UserProvider)
+
+        async def lookup(**kwargs):
+            if user.get_user_name.await_count == 1:
+                return ("cached", "alias")
+            await asyncio.Future()
+
+        user.get_user_name.side_effect = lookup
+        event = replace(
+            _group_message(),
+            payload=MessagePayload("1", tuple(AtSegment(str(i)) for i in range(3, 10))),
+        )
+        async with asyncio.timeout(1):
+            result = await resolve_event(
+                EventEnvelope(event, "main"),
+                providers_by_adapter={"main": AdapterProviders(user=user)},
+                user_resolver=UserNameResolver(UserNameCache()),
+                conversation_resolver=ConversationResolver(ConversationCache()),
+            )
+        assert result.event.actor_name == "cached"
+        assert result.event.actor_id == event.actor_id
+        assert user.get_user_name.await_count == 2
+
+    asyncio.run(run())

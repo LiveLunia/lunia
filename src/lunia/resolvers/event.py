@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -6,6 +7,8 @@ from lunia.core.providers import AdapterProviders
 
 from .conversation import ConversationResolver
 from .username import UserNameResolver
+
+LOOKUP_SECONDS = 0.75
 
 
 async def resolve_event(
@@ -27,11 +30,17 @@ async def resolve_event(
         providers = providers_by_adapter.get(envelope.adapter_id)
 
         if providers is not None:
-            if providers.user is not None:
-                await user_resolver.fetch_missing(event, providers.user)
-
-            if providers.conversation is not None:
-                await conversation_resolver.fetch_missing(event, providers.conversation)
+            try:
+                async with asyncio.timeout(LOOKUP_SECONDS):
+                    if providers.user is not None:
+                        await user_resolver.fetch_missing(event, providers.user)
+                    if providers.conversation is not None:
+                        await conversation_resolver.fetch_missing(
+                            event, providers.conversation
+                        )
+            except TimeoutError:
+                # 已写入的缓存仍可用于本次事件。身份字段从不由名称推断。
+                pass
 
     resolved = user_resolver.resolve(event)
     resolved = conversation_resolver.resolve(resolved)
