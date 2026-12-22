@@ -230,6 +230,20 @@ class TurnForwards:
             parts.append(failure)
         return "\n\n".join(parts)
 
+    def prune(self, context: Context, quoted: dict[str, str]) -> None:
+        # 已展开的块仍在本次输入中，仅移除被裁掉且没有展开过的根。
+        kept = (
+            set(context.media_sources(ForwardSegment))
+            | set(quoted)
+            | self.blocks.keys()
+        )
+        self.sources = {
+            rid: source
+            for rid, source in self.sources.items()
+            if rid in kept or source.parents
+        }
+        self.snapshot = self.resources.snapshot()
+
     def close(self) -> None:
         self.resources.temporary((), owner="forwards")
         self.images.clear()

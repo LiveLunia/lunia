@@ -3045,3 +3045,62 @@ def test_poke_cannot_target_post_snapshot_or_forged_names(actor_stack):
     actions.execute.assert_awaited_once_with(
         Poke(ADAPTER, "group", "10", "7", account_id="1")
     )
+
+
+def test_input_budget_drops_batches_and_revokes_old_indices(actor_stack, history):
+    actor, harness, actions, *_ = actor_stack
+
+    async def run():
+        for i in range(4):
+            payload = MessagePayload(
+                str(100 + i),
+                (TextSegment("obsolete" * 100), ImageSegment(None, None, f"old-{i}")),
+            )
+            await history.append(
+                EventEnvelope(replace(PRIVATE, payload=payload), ADAPTER)
+            )
+            await history.append(receipt(feedback(str(200 + i), "answer")))
+        actor._responses._limit = 300
+        trigger = EventEnvelope(PRIVATE, ADAPTER)
+        await run_feedback_turn(actor, actions, trigger, [feedback("300", "ok")])
+        harness.generate.assert_awaited_once()
+        sent = harness.generate.await_args.args[0]
+        assert "obsolete" not in str(sent) and "answer" not in str(sent)
+        assert "你好" in str(sent) and "——" in str(sent)
+        context = actor._responses._contexts[ConversationKey.of(trigger)]
+        assert not context.resources.snapshot()
+        assert {k.message_id for k in context.messages.snapshot().values()} == {"42"}
+        assert len(await history.recent()) == 10
+
+    asyncio.run(run())
+
+
+def test_nontrimmable_input_stops_before_dispatch(actor_stack, history, caplog):
+    actor, harness, actions, *_ = actor_stack
+    actor._responses._limit = 1
+    asyncio.run(run_turn(actor, EventEnvelope(PRIVATE, ADAPTER)))
+    harness.generate.assert_not_awaited()
+    actions.execute.assert_not_awaited()
+    assert "不可再裁剪" in caplog.text
+
+
+def test_continuation_rechecks_budget(actor_stack, history, caplog):
+    actor, harness, actions, *_ = actor_stack
+
+    async def generate(messages, *, on_event, **kwargs):
+        actor._responses._limit = 1
+        await on_event(TextDelta("<perceive>#1</perceive>"))
+        return RESULT
+
+    harness.generate.side_effect = generate
+    payload = MessagePayload(
+        "41", (TextSegment("你好"), ImageSegment(None, None, "photo"))
+    )
+
+    async def run():
+        await history.append(EventEnvelope(replace(PRIVATE, payload=payload), ADAPTER))
+        await run_turn(actor, EventEnvelope(PRIVATE, ADAPTER))
+
+    asyncio.run(run())
+    harness.generate.assert_awaited_once()
+    assert "不可再裁剪" in caplog.text

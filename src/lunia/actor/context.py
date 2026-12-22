@@ -1,14 +1,18 @@
 from dataclasses import dataclass
 from itertools import chain, groupby
+from zoneinfo import ZoneInfo
 
 from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
+from lunia.actor.settings import ContextSettings
 from lunia.core.events.models import (
     EventEnvelope,
     ForwardSegment,
     ImageSegment,
     MessageEvent,
     ObservationEvent,
+    RecallEvent,
     RecordSegment,
+    TextSegment,
     VideoSegment,
 )
 from lunia.core.history.store import ConversationKey, HistoryStore
@@ -41,6 +45,7 @@ def _format(
     notes: dict[str, dict[int, str]],
     quotes: dict[str, dict[int, str]],
     retained: set[str],
+    settings: ContextSettings,
 ) -> ContextEntry:
     blocks = tuple(
         format_actor_events(
@@ -51,6 +56,8 @@ def _format(
             notes=notes,
             quotes=quotes,
             retained=retained,
+            timezone=ZoneInfo(settings.timezone),
+            time_gap_minutes=settings.time_gap_minutes,
         )
     )
     content = "\n\n".join(block.content for block in blocks)
@@ -65,10 +72,12 @@ class Context:
 
     def __init__(
         self,
-        max_turns: int,
+        max_turns: int | None,
         quotes: QuoteConfig = DEFAULT_QUOTES,
         policy: ActorPolicy = DEFAULT_POLICY,
+        settings: ContextSettings | None = None,
     ) -> None:
+        self.settings = settings or ContextSettings()
         self.config = quotes
         self.policy = policy
         self.replies: Replies = {}
@@ -162,20 +171,57 @@ class Context:
         rows = []
         turns = 0
         was_self = False
+        # 已保留文本本身超过预算时，继续向前读也不能保留更早的整轮。
+        # 4 bytes/token 比最低校准系数下的 3/0.8 更保守。跳过撤回及屏蔽的文本。
+        text_bytes = 0
+        recalled: set[str] = set()
         while page := await history.conversation(key, before=before):
             for seq, envelope in page:
                 if isinstance(envelope.event, ObservationEvent):
                     rows.append((seq, envelope))
                     continue
+                if not self.policy.accepts(envelope):
+                    continue
+                event = envelope.event
+                if isinstance(event, RecallEvent):
+                    recalled.add(event.payload.message_id)
                 is_self = _is_self(envelope)
                 if is_self and not was_self:
                     turns += 1
-                    if turns > self._max_turns:
+                    if (self._max_turns is not None and turns > self._max_turns) or (
+                        self._max_turns is None
+                        and text_bytes > 4 * self.settings.token_budget
+                    ):
                         return rows[::-1]
+                if (
+                    isinstance(event, MessageEvent)
+                    and event.payload.message_id not in recalled
+                ):
+                    text_bytes += sum(
+                        len(s.text.encode())
+                        for s in event.payload.segments
+                        if isinstance(s, TextSegment)
+                    )
                 was_self = is_self
                 rows.append((seq, envelope))
             before = page[-1][0]
         return rows[::-1]
+
+    async def trim(self, history: HistoryStore, trigger: str) -> list[Message] | None:
+        """只移除当前触发之前、以角色反馈结尾的完整旧轮。"""
+        assert self.key is not None
+        start = count = 0
+        for i, entry in enumerate(self.entries[:-1], 1):
+            if any(e.event_id == trigger for e in entry.events):
+                break
+            if _is_self(entry.events[-1]) and not _is_self(self.entries[i].events[0]):
+                start = i
+                count += 1
+                if count >= self.settings.trim_turns:
+                    break
+        if not start:
+            return None
+        return await self.sync(history, self.key, drop=start)
 
     async def sync(
         self,
@@ -184,6 +230,7 @@ class Context:
         *,
         trigger: str | None = None,
         through: int | None = None,
+        drop: int = 0,
     ) -> list[Message]:
         self.updates.clear()
         if self.key is None:
@@ -191,11 +238,15 @@ class Context:
         elif self.key != key:
             raise ValueError("Context belongs to a different conversation")
         before = through + 1 if through is not None else None
-        if self._cursor is None:
+        if drop:
+            rows = []
+        elif self._cursor is None:
             rows = await self._restore(history, key, before)
         else:
             rows = await history.conversation(key, after=self._cursor, before=before)
-        if rows:
+        if rows or drop:
+            cursor = rows[-1][0] if rows else self._cursor
+            assert cursor is not None
             groups = [entry.events for entry in self.entries]
             chat = (
                 e
@@ -203,21 +254,25 @@ class Context:
                 if not isinstance(e.event, ObservationEvent) and self.policy.accepts(e)
             )
             groups.extend(list(group) for _, group in groupby(chat, _is_self))
-            # TODO: 改用 Token 预算，仍按完整轮次裁剪。
+            # 显式轮数仅供独立调用方使用。Runtime 使用请求预算。
             ends = [
                 i
                 for i, group in enumerate(groups, 1)
                 if _is_self(group[0])
                 and (i == len(groups) or not _is_self(groups[i][0]))
             ]
-            start = ends[-self._max_turns - 1] if len(ends) > self._max_turns else 0
+            start = drop or (
+                ends[-self._max_turns - 1]
+                if self._max_turns is not None and len(ends) > self._max_turns
+                else 0
+            )
             groups = groups[start:]
             keys = {
                 e.event_id: MessageKey.of(e)
                 for e in chain.from_iterable(groups)
                 if isinstance(e.event, MessageEvent)
             }
-            recalls = RecallPolicy(history, key, rows[-1][0])
+            recalls = RecallPolicy(history, key, cursor)
             await recalls.check({k.message_id for k in keys.values() if k.message_id})
             groups = [[recalls.project(e) for e in group] for group in groups]
             retained = {
@@ -236,7 +291,7 @@ class Context:
             reader = QuoteReader(
                 history,
                 key,
-                rows[-1][0],
+                cursor,
                 chain.from_iterable(groups),
                 self.config,
                 recalls,
@@ -255,7 +310,7 @@ class Context:
             descriptions = self._descriptions.copy()
             if added:
                 descriptions.update(
-                    await history.latest_observations(key, added, through=rows[-1][0])
+                    await history.latest_observations(key, added, through=cursor)
                 )
             indices = self.resources.sync(resources)
             numbers = self.messages.sync(identities)
@@ -314,7 +369,14 @@ class Context:
                     if e.event_id in replies
                 }
                 entry = _format(
-                    group, previous, indices, messages, notes, rendered, retained
+                    group,
+                    previous,
+                    indices,
+                    messages,
+                    notes,
+                    rendered,
+                    retained,
+                    self.settings,
                 )
                 self.updates.extend(
                     block.message_body
@@ -329,7 +391,7 @@ class Context:
             self.replies = replies
             self._notes = notes
             self.entries = entries
-            self._cursor = rows[-1][0]
+            self._cursor = cursor
         return [entry.message for entry in self.entries]
 
     def _project_notes(

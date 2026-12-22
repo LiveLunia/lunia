@@ -4,6 +4,7 @@ from traceback import format_tb
 
 from lunia import xmlite
 from lunia.actor.policy import DEFAULT_POLICY, ActorPolicy
+from lunia.actor.settings import ContextSettings
 from lunia.core.actions.errors import ActionRejectedError
 from lunia.core.actions.router import ActionRouter
 from lunia.core.events.models import (
@@ -15,7 +16,10 @@ from lunia.core.events.models import (
 from lunia.core.history.store import HISTORY_FAILURES, HistoryStore
 from lunia.core.providers import AdapterProviders
 from lunia.harness.conversation import ConvService
+from lunia.harness.injection import inject_messages
 from lunia.harness.models import PromptInjection
+from lunia.llm.config import ModelConfig
+from lunia.llm.estimate import estimator
 from lunia.llm.models import (
     ImageInputError,
     ImagePart,
@@ -58,7 +62,9 @@ class Actor:
         history: HistoryStore,
         publish: Callable[[EventEnvelope], bool] | None = None,
         resources: ResourceStore | None = None,
-        max_turns: int = 20,
+        max_turns: int | None = None,
+        context: ContextSettings | None = None,
+        model_config: ModelConfig | None = None,
         pacing: PacingConfig = DEFAULT_PACING,
         quotes: QuoteConfig = DEFAULT_QUOTES,
         forwards: ForwardConfig = DEFAULT_FORWARDS,
@@ -95,6 +101,27 @@ class Actor:
         self._resources = resources
         self._perception_prompt = perception_prompt
         self._injections = injections
+        settings = context or ContextSettings()
+        model = model_config or ModelConfig("", chat_model)
+        limit = settings.token_budget
+        if model.context_window:
+            limit = min(
+                limit,
+                model.context_window
+                - (model.max_tokens or min(4096, max(1, model.context_window // 4))),
+            )
+
+        def measure(
+            messages: list[Message], can_perceive: bool, observing: bool
+        ) -> int:
+            assembled = inject_messages(
+                messages,
+                self._build_injections(
+                    can_perceive, observing and self._publish is not None
+                ),
+            )
+            return estimator.input((model.provider, model.model_id), assembled)
+
         self._responses = ResponseLoop(
             history,
             max_turns,
@@ -103,6 +130,9 @@ class Actor:
             quotes,
             RemoteQuotes(providers_by_adapter, resources, user_resolver, policy),
             forwards,
+            settings=settings,
+            measure=measure,
+            limit=limit,
         )
 
     def _build_injections(

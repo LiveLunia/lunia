@@ -15,6 +15,7 @@ from .forwards import DEFAULT_FORWARDS, ForwardConfig, TurnForwards
 from .pacing import Pacing, PacingConfig
 from .perception import display_projection
 from .quotes import QuoteConfig, RemoteQuotes, TurnQuotes, walk_quotes
+from .settings import ContextSettings
 from .targets import RequestTargets
 from .vision import ObservationSource, TurnImages
 
@@ -30,7 +31,7 @@ class ResponseLoop:
     def __init__(
         self,
         history: HistoryStore,
-        max_turns: int,
+        max_turns: int | None,
         run_turn: Callable[
             [
                 EventEnvelope,
@@ -47,6 +48,10 @@ class ResponseLoop:
         quotes: QuoteConfig,
         remote: RemoteQuotes,
         forwards: ForwardConfig = DEFAULT_FORWARDS,
+        *,
+        settings: ContextSettings,
+        measure: Callable[[list[Message], bool, bool], int],
+        limit: int,
     ) -> None:
         self._pacing = pacing
         self._quotes = quotes
@@ -55,6 +60,9 @@ class ResponseLoop:
         self._run_turn = run_turn
         self._history = history
         self._max_turns = max_turns
+        self._settings = settings
+        self._measure = measure
+        self._limit = limit
         self._contexts: OrderedDict[ConversationKey, Context] = OrderedDict()
         # Condition.wait 取消时会重新获取条件锁。慢速感知不能占住它，否则确认超时也会被阻塞。
         self.snapshot_lock = asyncio.Lock()
@@ -123,7 +131,9 @@ class ResponseLoop:
                 through = await self._history.cursor()
             context = self._contexts.get(key)
             if context is None:
-                context = Context(self._max_turns, self._quotes, self._remote.policy)
+                context = Context(
+                    self._max_turns, self._quotes, self._remote.policy, self._settings
+                )
             try:
                 messages = await context.sync(
                     self._history, key, trigger=envelope.event_id, through=through
@@ -157,10 +167,16 @@ class ResponseLoop:
                 self._remote.policy,
             )
             try:
+                self._steps = 0
                 await self._respond_to(
                     key, envelope, context, messages, quotes, forwards
                 )
             finally:
+                logger.info(
+                    "轮次结束 turn_id=%s",
+                    envelope.event_id,
+                    extra={"turn_end": envelope.event_id, "steps": self._steps},
+                )
                 forwards.close()
                 quotes.close()
 
@@ -225,6 +241,24 @@ class ResponseLoop:
             except Exception as exc:
                 logger.error("感知续接失败 error_type=%s", type(exc).__name__)
                 return
+            # 续接的临时引用和感知输入已解析，不重复请求平台。
+            extra = messages[len(context.entries) :]
+            while True:
+                available = bool(vision.images or forwards.sources)
+                size = self._measure(messages, available, vision.source is not None)
+                if size <= self._limit:
+                    break
+                remaining = await context.trim(self._history, turn_id)
+                if remaining is None:
+                    logger.error(
+                        "当前触发轮、必要提示词及感知输入不可再裁剪，估算输入超过预算 estimated=%d limit=%d",
+                        size,
+                        self._limit,
+                    )
+                    return
+                messages = remaining + extra
+                vision.refresh(context, quotes.images | forwards.images)
+                forwards.prune(context, quotes.forwards)
             if vision.source is not None:
                 label += f" index=#{vision.index} stable_resource_id={vision.source.resource_id}"
             quotes.snapshot(context.replies)
@@ -237,6 +271,7 @@ class ResponseLoop:
                     quotes.visible_senders(),
                 ),
             )
+            self._steps = step + 1
             instruction, published, confirmed = await self._generate_step(
                 key,
                 envelope,
